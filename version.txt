@@ -1,3 +1,3 @@
-5.0
-9f4ca99d6b8ff7d0f300b59d2b2706c63d2f8a756e147cf8387a8f336a006420
-Version 5, the final update. If a site ignores premoves, it stops trying them for the rest of that game, so it plays faster there.
+5.1
+cdc1e16fb7d9af0e7343667a09fd0bcd2ee2b68251e75fd0a118a949a9c39f8c
+New win animation on the board itself, and it remembers its losses and draws even after you close it, so it won't lose or draw the same way again.

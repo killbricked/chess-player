@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.0"
+ChessVer := "5.1"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -37,7 +37,7 @@ SkillLevel := SkillNear(Number(IniRead(Ini, "Settings", "Skill", SkillLevel)))
 DragMoves := Number(IniRead(Ini, "Settings", "Drag", DragMoves))
 UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
-Learned := ""
+Learned := "", LearnedDraw := Map(), LearnFile := A_ScriptDir "\Chess Learned.txt"      ; position|move|L or D
 PlayStyles := ["Normal", "Aggressive", "Troll", "Armies", "Special"]
 WinStyles := ["Normal", "Aggressive", "Troll", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist", "Humiliation", "Copycat"]      ; wins are counted for these
 OldStyles := Map("Attack", "Aggressive", "Sacrifice", "Aggressive", "Checks", "Aggressive", "Pawn storm", "Aggressive", "King walk", "Troll", "Silly opening", "Troll")      ; what these count for
@@ -462,6 +462,12 @@ LearnedMoves(key) {
     global Learned
     if !IsObject(Learned) {
         Learned := Map()
+        try                                                     ; what it learned before it was closed
+            Loop Parse FileRead(LearnFile, "UTF-8"), "`n", "`r" {
+                p := StrSplit(A_LoopField, "|")
+                if (p.Length = 3 && p[2] ~= "^[a-h][1-8][a-h][1-8][qrbn]?$")
+                    LearnAdd(p[1], p[2], p[3] = "D")
+            }
     }
     if !Learned.Has(key)
         Learned[key] := []
@@ -484,7 +490,10 @@ LearnFromGame() {
     Eng.Position(Gm.moves, Gm.fen), legal := Eng.Legal()
     res := legal.Length ? "*" : !KingInCheck(board, side) ? "1/2-1/2" : side = "w" ? "0-1" : "1-0"
     lg := Gm.HasProp("log") ? Gm.log : []
-    if lg.Length && (res = (Gm.my = "w" ? "0-1" : "1-0") || res = "*" && lg[lg.Length][3] <= -600) {
+    how := DrawKind()
+    if (how != "")
+        LearnDraw(lg, how, BoardFen(board) " " side)
+    else if lg.Length && (res = (Gm.my = "w" ? "0-1" : "1-0") || res = "*" && lg[lg.Length][3] <= -600) {
         k := 0, kMax := 1, drop := -99999
         Loop lg.Length {
             nxt := A_Index < lg.Length ? lg[A_Index + 1][3] : res != "*" ? -10000 : lg[A_Index][3]
@@ -494,10 +503,75 @@ LearnFromGame() {
                 drop := lg[A_Index][3] - nxt, kMax := A_Index
         }
         k := k ? k : kMax
-        LearnedMoves(lg[k][1])
-        if !HasValue(Learned[lg[k][1]], lg[k][2])
-            Learned[lg[k][1]].Push(lg[k][2])
+        LearnKeep(lg[k][1], lg[k][2], false)
     }
+}
+LearnAdd(key, m, draw) {
+    if HasValue(LearnedMoves(key), m)
+        return false
+    Learned[key].Push(m)
+    if draw
+        LearnedDraw[key " " m] := 1
+    return true
+}
+LearnKeep(key, m, draw) {
+    if !LearnAdd(key, m, draw)
+        return
+    try FileAppend(key "|" m "|" (draw ? "D" : "L") "`n", LearnFile, "UTF-8")
+    Note("Learned from a " (draw ? "draw" : "loss") ": not " m " in " key)
+}
+
+; Is the game drawn on the board as it is now? The site ends it then, but only stalemate leaves no moves.
+DrawKind() {
+    board := Gm.start, side := Gm.first, quiet := 0, seen := Map(), k := Letters(board) side, seen[k] := 1
+    for m in Gm.moves {
+        quiet := board[Sq(SubStr(m, 3, 2)) + 1] != "." || board[Sq(SubStr(m, 1, 2)) + 1] = "p" ? 0 : quiet + 1
+        board := ApplyMove(board, m), side := side = "w" ? "b" : "w", k := Letters(board) side, seen[k] := seen.Has(k) ? seen[k] + 1 : 1
+    }
+    left := RegExReplace(Letters(board), "[.Kk]")
+    Eng.Position(Gm.moves, Gm.fen)
+    if !Eng.Legal().Length
+        return KingInCheck(board, side) ? "" : "stalemate"
+    return seen[k] >= 3 ? "repeated" : quiet >= 100 ? "50 moves" : left = "" || left ~= "i)^[nb]$" ? "no pieces left" : ""
+}
+; Which move to blame for a draw: the one that gave a good position away. In an even game it's the last one
+; before the position repeated, or the one that cost the most. A draw from a worse position is a good result.
+LearnDraw(log, how, last) {
+    lg := log.Clone()
+    if (lg.Length && lg[lg.Length][1] == last)                  ; thought about after it was over
+        lg.Pop()
+    if !lg.Length
+        return
+    k := 0, kMax := lg.Length, drop := 0
+    Loop lg.Length {
+        d := lg[A_Index][3] - (A_Index < lg.Length ? lg[A_Index + 1][3] : 0)
+        if (!k && lg[A_Index][3] >= 100 && d >= 100)
+            k := A_Index
+        if (d > drop)
+            drop := d, kMax := A_Index
+    }
+    if (!k && lg[lg.Length][3] < -50)
+        return
+    k := k ? k : how = "repeated" ? lg.Length : kMax
+    LearnKeep(lg[k][1], lg[k][2], true)
+}
+; The moves that are left when it leaves out what went wrong here before; empty = any. Something else is only
+; played while it isn't much worse: a draw is better than a loss.
+LearnAllowed(key, legal, &skip) {
+    skip := [], bad := LearnedMoves(key), rest := ""
+    if !bad.Length
+        return ""
+    for m in legal
+        if !HasValue(bad, m)
+            rest .= " " m
+    rest := Trim(rest)
+    if (rest = "")
+        return ""
+    top := Eng.Rate(100), other := Eng.Rate(100, rest), limit := LearnedDraw.Has(key " " top.m) ? 60 : 150
+    if (HasValue(bad, top.m) && Min(top.val, 2000) - Min(other.val, 2000) > limit)
+        return ""
+    skip := bad
+    return rest
 }
 
 PlayGame() {
@@ -525,15 +599,9 @@ PlayGame() {
             Say("Thinking..."), ClockGo()
             logged := false, key := BoardFen(Gm.board) " " Gm.my, avoid := [], allowed := ""
             if LearnOn {
-                for m in LearnedMoves(key)
-                    avoid.Push(m)
-                if avoid.Length {
-                    for m in legal
-                        if !HasValue(avoid, m)
-                            allowed .= " " m
-                    if (allowed != "")
-                        Say("Thinking... (not playing " UiMoveText(avoid[1]) (avoid.Length > 1 ? " and " avoid.Length - 1 " more" : "") " - it lost here before)")
-                }
+                allowed := LearnAllowed(key, legal, &avoid)
+                if (allowed != "")
+                    Say("Thinking... (not playing " UiMoveText(avoid[1]) (avoid.Length > 1 ? " and " avoid.Length - 1 " more" : "") " - it " (LearnedDraw.Has(key " " avoid[1]) ? "drew" : "lost") " here before)")
             }
             if (legal.Length = 1) {
                 best := legal[1], Gm.ahead := ""
@@ -3059,7 +3127,7 @@ GameplayPage() {
     RowMake(W, 324, "Help when you play", "F8 shows more of a hint.", 54), Chips(W, X, 333, WW, 36, ["Everything", "Only moves", "Small hint", "Wait for F8"], HintMode = 2 ? (Extras & 3 ? 1 : 2) : HintMode = 1 ? 3 : 4, (i) => (UiSet("Hints", [2, 2, 1, 3][i]), UiSet("Extras", [3, 0, 3, 3][i])))
     RowMake(W, 384, "Mouse speed", "How fast it moves to a piece.", 54), Chips(W, X, 393, WW, 36, ["Instant", "Fast", "Normal", "Slow"], MouseSpeed + 1, (i) => UiSet("MouseSpeed", i - 1))
     RowMake(W, 444, "Move pieces by", "Pick what works on your site.", 54), Chips(W, X, 453, 314, 36, ["Clicking", "Dragging"], DragMoves ? 2 : 1, (i) => UiSet("Drag", i = 2)), pre := UiBtn(W, X + 322, 453, 162, 36, "PREMOVES", (*) => (UiSet("Premove", PreOn ? 0 : 1), UiLit(pre, PreOn)), T.btn, T.btnH), UiLit(pre, PreOn)
-    RowMake(W, 504, "Learn from losses", "Won't lose the same way twice.", 54), Chips(W, X, 513, WW, 36, ["On", "Off"], LearnOn ? 1 : 2, (i) => UiSet("Learn", i = 1 ? 1 : 0))
+    RowMake(W, 504, "Learn from losses", "Remembers losses and draws for good.", 54), Chips(W, X, 513, WW, 36, ["On", "Off"], LearnOn ? 1 : 2, (i) => UiSet("Learn", i = 1 ? 1 : 0))
     n := QBtns.Length, RowMake(W, 564, "Auto queue", n ? n " button" (n = 1 ? "" : "s") " saved. F9 adds one." : "Hover the Rematch button, press F9.", 54)
     Chips(W, X, 573, 314, 36, ["On", "Off"], QueueOn ? 1 : 2, (i) => (i = 1) != !!QueueOn ? QueueToggle() : 0)
     W.SetFont("s10 Bold c" T.txt), UiBtn(W, X + 322, 573, 162, 36, "CLEAR BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
@@ -3134,7 +3202,7 @@ ThemePage() {
 OtherPage() {
     W := PageStart("other", 880, 720), T := Ui.T, PageHead(W, "Other", "Trash talk, win screen, screen sharing, keys and files."), X := 356, WW := 484
     RowMake(W, 84, "Trash talk", "A big speech bubble by the board."), Chips(W, X, 99, WW, 36, ["On", "Off"], Fun & 1 ? 1 : 2, (i) => UiSet("Fun", i = 1 ? 1 : 0))
-    RowMake(W, 158, "Win screen", "Their king falls over when it wins."), Chips(W, X, 173, WW, 36, ["On", "Off"], BigWin ? 1 : 2, (i) => UiSet("BigWin", i = 1 ? 1 : 0))
+    RowMake(W, 158, "Win screen", "Their king shatters when it wins."), Chips(W, X, 173, WW, 36, ["On", "Off"], BigWin ? 1 : 2, (i) => UiSet("BigWin", i = 1 ? 1 : 0))
     RowMake(W, 232, "On screen share", "Can others see this window and hints?"), Chips(W, X, 247, WW, 36, ["Show it", "Hide it"], StreamOn ? 1 : 2, (i) => UiSet("Stream", i = 1 ? 1 : 0))
     W.SetFont("s10 Bold c" T.dim), W.AddText("x25 y320 w600 h20", "KEYS")
     for i, k in [["F11", "Mark a corner of the board"], ["F12", "Start or stop"], ["F10", "It plays / you play"], ["F8", "Show more of the hint"], ["F9", "Save a queue button"], ["Ctrl + F11", "Hide or show this window"], ["Ctrl + F12", "Quit"]] {
@@ -3915,7 +3983,7 @@ AwardsOpen(*) {
 }
 
 ; ---------------------------------------------------------------- the win screen
-; Confetti and CHECKMATE over the board for four seconds. Clicks go straight through it.
+; Over the board for about four seconds. Clicks go straight through it.
 ; Puts a drawing on a see-through window, a = how solid (0 to 1). The drawing is gone after this.
 Layer(hwnd, bg, W, H, a := 1) {
     DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "ptr", bg[1], "ptr*", &hbm := 0, "uint", 0)
@@ -3994,82 +4062,167 @@ TalkSpot(W, H) {
     return [mid, Brd.y]
 }
 
-; The win: a dark band opens over the board, their king tips over and hits the ground, and CHECKMATE slams in.
+; The win, on the board itself: the piece that gives mate strikes their king on its own square, the king breaks
+; into pieces, the board goes dark in a wave from there and the word comes up.
 WinScreen(line) {
     static on := ""
     if IsObject(on)
         return
-    W := Max(640, Brd.w), H := Round(W * 0.56), z := W / 1000, ends := 4.8, hit := 1.05, sparks := [], dust := []
+    o := WinMake(line, Brd.w, Brd.h)
+    if !IsObject(o)
+        return
     g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale", "Chess Player - Checkmate")
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", StreamOn && !QueueOn ? 0 : 0x11)
-    Loop 46
-        sparks.Push({x: Random(0, 1000), y: Random(0, 560), v: Random(25, 110), s: Random(20, 55) / 10, t: Random(0, 628) / 100, w: Random(6, 30)})
-    Loop 44
-        dust.Push({a: Random(0, 314) / 100, v: Random(120, 620), s: Random(4, 13), gold: Mod(A_Index, 3)})
-    letters := [], full := 0, size := 128, king := Gm.my = "w" ? "k" : "K"
-    for c in StrSplit("CHECKMATE")
-        wide := GWide(c, size) + 5, letters.Push({c: c, x: full, w: wide}), full += wide
-    DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI Symbol", "ptr", 0, "ptr*", &fam := 0)
-    g.Show(Format("x{} y{} w{} h{} NoActivate", Round(Brd.x + Brd.w / 2 - W / 2), Round(Brd.y + Brd.h / 2 - H / 2), W, H))
+    g.Show(Format("x{} y{} w{} h{} NoActivate", Brd.x, Brd.y, o.w, o.h))
     on := g, t0 := A_TickCount
     SetTimer Frame_, 16
-    Move_(gr, x, y) => DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", x, "float", y, "int", 0)
     Frame_() {
-        local s := (A_TickCount - t0) / 1000, bg, gr, open, half, after, shake, turn, k, big, i, b, d, L, y, r
-        if (s > ends) {
+        local s := (A_TickCount - t0) / 1000
+        if (s > o.ends) {
             SetTimer Frame_, 0
-            on := "", g.Destroy(), DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+            on := "", g.Destroy(), WinFree(o)
             return
         }
-        bg := GBegin(W / z, H / z, z), gr := bg[2], after := s - hit
-        ; the band opens from a line, and closes to one
-        open := s < 0.28 ? 1 - (1 - s / 0.28) ** 3 : s > ends - 0.3 ? Max(0, (ends - s) / 0.3) ** 2 : 1
-        half := Max(3, 262 * open)
-        GFill(gr, 0xEE0B0C12, 0, 280 - half, 1000, half * 2)
-        GFill(gr, 0xFFFFC83D, 0, 280 - half, 1000, 5), GFill(gr, 0xFFFFC83D, 0, 275 + half, 1000, 5)
-        if (open > 0.97) {
-            shake := after > 0 && after < 0.4 ? 13 * (1 - after / 0.4) : 0
-            if shake
-                Move_(gr, shake * Sin(s * 95), shake * Cos(s * 80))
-            for b in sparks {
-                y := 540 - Mod(540 - b.y + b.v * s, 510)
-                GFill(gr, Round(150 * Min(1, (y - 20) / 200)) << 24 | 0xFFC83D, b.x + b.w * Sin(b.t + s * 1.6), y, b.s, b.s, true)
-            }
-            ; the king: wobbles, falls on its side, bounces once
-            k := (s - 0.45) / (hit - 0.45)
-            turn := s < 0.45 ? 4 * Sin((s - 0.28) * 36) : k < 1 ? 90 * k ** 3 : after < 0.22 ? 90 - 9 * Sin(after / 0.22 * 3.14159) : 90
-            GFill(gr, 0x60000000, 380 - 20 * Min(1, Max(0, k)), 236, 240 + 40 * Min(1, Max(0, k)), 20, true)
-            Move_(gr, 542 - 132 * Min(1, Max(0, k)), 244), DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", turn, "int", 0)
-            GPiece(gr, fam, king, -160, -212, 236)
-            DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", -turn, "int", 0), Move_(gr, -542 + 132 * Min(1, Max(0, k)), -244)
-            if (after > 0) {
-                if (after < 0.12)
-                    GFill(gr, Round(190 * (1 - after / 0.12)) << 24 | 0xFFFFFF, -20, 18, 1040, 524)
-                if (after < 0.8) {
-                    r := 60 + 760 * (1 - (1 - after / 0.8) ** 3)
-                    DllCall("gdiplus\GdipCreatePen1", "uint", Round(230 * (1 - after / 0.8)) << 24 | 0xFFC83D, "float", 12 * (1 - after / 0.8) + 1, "int", 2, "ptr*", &pn := 0)
-                    DllCall("gdiplus\GdipDrawEllipse", "ptr", gr, "ptr", pn, "float", 500 - r, "float", 240 - r * 0.24, "float", r * 2, "float", r * 0.48), DllCall("gdiplus\GdipDeletePen", "ptr", pn)
-                    for d in dust
-                        big := d.s * (1 - after / 0.8), GFill(gr, d.gold ? 0xFFFFC83D : 0xFFFFFFFF, 500 + Cos(d.a) * d.v * after, Min(520, 236 - Sin(d.a) * d.v * after * 0.8 + 520 * after * after), big, big, true)
-                }
-                ; one letter after the other comes down from huge to its place
-                for i, L in letters {
-                    k := (after - 0.1 - i * 0.05) / 0.17
-                    if (k <= 0)
-                        continue
-                    k := Min(1, k), big := size * (1 + 1.5 * (1 - k) ** 2), y := 335
-                    GText(gr, L.c, 500 - full / 2 + L.x + L.w / 2 - 200 + 5, y - 140 + 6, 400, 280, Round(255 * k) << 24, big)
-                    r := after - 0.75 - i * 0.05                ; a shine runs over them
-                    GText(gr, L.c, 500 - full / 2 + L.x + L.w / 2 - 200, y - 140, 400, 280, Round(255 * k) << 24 | (r > 0 && r < 0.13 ? 0xFFFFFF : 0xFFC83D), big)
-                }
-                if (after > 0.8)
-                    k := Min(1, (after - 0.8) / 0.25), GText(gr, line, 0, 424 + 24 * (1 - k) ** 2, 1000, 60, Round(255 * k) << 24 | 0xFFFFFF, 36)
-            }
-        }
-        Layer(g.Hwnd, bg, W, H)
+        WinDraw(o, s), WinPut(o, g.Hwnd, s > o.ends - 0.45 ? (o.ends - s) / 0.45 : 1)
+        if (s > o.still && s < o.ends - 0.45)                   ; nothing moves: wait for the end
+            SetTimer Frame_, -Max(16, Round((o.ends - 0.45 - s) * 1000))
+        else
+            SetTimer Frame_, 16
     }
 }
 
+; Everything that's worked out once: where the king and the pieces that hit it are, the letters and the pieces it breaks into.
+WinMake(line, W, H) {
+    mine := Gm.my = "w", king := mine ? "k" : "K", at := -1, by := [], S := W / 8, V := H / 8
+    for i, p in Gm.board
+        if (p == king)
+            at := i - 1
+    if (at < 0)
+        return ""
+    X_(i) => (Gm.flip ? 7 - Mod(i, 8) : Mod(i, 8)) * S
+    Y_(i) => (Gm.flip ? i // 8 : 7 - i // 8) * V
+    Mine_(p) => p != "." && !!IsUpper(p) = mine
+    for i, p in Gm.board {
+        if !Mine_(p)
+            continue
+        one := Gm.board.Clone()                                 ; the others only stand in the way
+        for j, q in Gm.board
+            if (j != i && Mine_(q))
+                one[j] := mine ? "x" : "X"
+        if KingInCheck(one, mine ? "b" : "w")
+            by.Push([X_(i - 1) + S / 2, Y_(i - 1) + V / 2])
+    }
+    o := {w: W, h: H, s: S, v: V, x: X_(at), y: Y_(at), by: by, line: line, hit: 0.62, still: 2.5, ends: 4.4, far: 0, sq: [], bits: [], chips: []}
+    Loop 64 {
+        x := Mod(A_Index - 1, 8) * S, y := (A_Index - 1) // 8 * V, d := Sqrt(((x - o.x) / S) ** 2 + ((y - o.y) / V) ** 2)
+        o.sq.Push([Round(x), Round(y), Round(x + S) - Round(x), Round(y + V) - Round(y), d]), o.far := Max(o.far, d)
+    }
+    DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI Symbol", "ptr", 0, "ptr*", &fam := 0)
+    bg := GBegin(Ceil(S), Ceil(V)), GFill(bg[2], 0xFFD82C36, 0, 0, S + 1, V + 1), GPiece(bg[2], fam, king, 0, 0, S), DllCall("gdiplus\GdipDeleteGraphics", "ptr", bg[2]), DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+    DllCall("gdiplus\GdipCreateTexture", "ptr", bg[1], "int", 4, "ptr*", &tx := 0), o.pic := bg[1], o.tex := tx
+    n := 5, pt := []                                            ; a crooked grid, each cell cut in two
+    Loop (n + 1) ** 2 {
+        c := Mod(A_Index - 1, n + 1), r := (A_Index - 1) // (n + 1), j := S / n * 0.32
+        pt.Push([c * S / n + (c && c < n ? Random(-j, j) : 0), r * V / n + (r && r < n ? Random(-j, j) : 0)])
+    }
+    Loop n * n {
+        c := Mod(A_Index - 1, n), r := (A_Index - 1) // n, a := r * (n + 1) + c + 1
+        for tri in [[a, a + 1, a + n + 1], [a + 1, a + n + 2, a + n + 1]] {
+            p := [pt[tri[1]], pt[tri[2]], pt[tri[3]]], cx := (p[1][1] + p[2][1] + p[3][1]) / 3, cy := (p[1][2] + p[2][2] + p[3][2]) / 3
+            pts := Buffer(24)
+            for i, q in p
+                NumPut("float", q[1] - cx, "float", q[2] - cy, pts, (i - 1) * 8)
+            o.bits.Push({p: pts, x: cx, y: cy, vx: (cx - S / 2) * Random(3.0, 7.5) + Random(-0.6, 0.6) * S, vy: (cy - V / 2) * Random(2.0, 5.0) - Random(1.5, 5.0) * V, spin: Random(-620, 620)})
+        }
+    }
+    Loop 26
+        o.chips.Push({a: Random(0, 628) / 100, v: Random(1.5, 6.5) * S, s: Random(0.03, 0.09) * S})
+    word := "Checkmate", o.size := 100, full := 0, o.letters := []
+    for c in StrSplit(word)
+        full += GWide(c, 100)
+    o.size := 100 * W * 0.8 / full, x := W * 0.1
+    for c in StrSplit(word)
+        wide := GWide(c, 100) * o.size / 100, o.letters.Push([c, x + wide / 2]), x += wide
+    o.top := o.y + V / 2 < H / 2 ? H * 0.56 : H * 0.30          ; away from the king's square
+    bi := Buffer(40, 0), NumPut("uint", 40, "int", W, "int", -H, "ushort", 1, "ushort", 32, bi), o.dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr")      ; drawn on over and over, a new one each time is slow
+    o.dib := DllCall("CreateDIBSection", "ptr", o.dc, "ptr", bi, "uint", 0, "ptr*", &px := 0, "ptr", 0, "uint", 0, "ptr"), o.old := DllCall("SelectObject", "ptr", o.dc, "ptr", o.dib, "ptr")
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", W, "int", H, "int", W * 4, "int", 0xE200B, "ptr", px, "ptr*", &bmp := 0), DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", bmp, "ptr*", &gr := 0), o.bmp := bmp, o.gr := gr
+    DllCall("gdiplus\GdipSetTextRenderingHint", "ptr", gr, "int", 4)
+    o.acc := Ui.T.HasProp("acc") ? Integer("0x" Ui.T.acc) : 0x4DF0A0
+    return o
+}
+WinFree(o) {
+    DllCall("gdiplus\GdipDeleteBrush", "ptr", o.tex), DllCall("gdiplus\GdipDisposeImage", "ptr", o.pic), DllCall("gdiplus\GdipDeleteGraphics", "ptr", o.gr), DllCall("gdiplus\GdipDisposeImage", "ptr", o.bmp)
+    DllCall("SelectObject", "ptr", o.dc, "ptr", o.old), DllCall("DeleteObject", "ptr", o.dib), DllCall("DeleteDC", "ptr", o.dc)
+}
+WinPut(o, hwnd, a) {
+    DllCall("gdiplus\GdipFlush", "ptr", o.gr, "int", 1)
+    return DllCall("UpdateLayeredWindow", "ptr", hwnd, "ptr", 0, "ptr", 0, "int64*", o.w | o.h << 32, "ptr", o.dc, "int64*", 0, "uint", 0, "uint*", 0x01000000 | Round(255 * Max(0, Min(1, a))) << 16, "uint", 2)
+}
+
+; One picture of it, s seconds in.
+WinDraw(o, s) {
+    gr := o.gr, u := o.s, cx := o.x + u / 2, cy := o.y + o.v / 2, after := s - o.hit
+    Ease_(k) => 1 - (1 - Max(0, Min(1, k))) ** 3
+    Move_(x, y) => DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", x, "float", y, "int", 0)
+    DllCall("gdiplus\GdipGraphicsClear", "ptr", gr, "uint", 0), DllCall("gdiplus\GdipSetSmoothingMode", "ptr", gr, "int", 3)
+    for q in o.sq {
+        dark := 110 * Ease_((s - q[5] * 0.02) / 0.3)            ; a little darker at first, nearly black in a wave after the hit
+        if (after > 0)
+            dark += 122 * Ease_((after - q[5] * 0.055) / 0.35)
+        if q[5]
+            GFill(gr, Round(dark) << 24 | 0x0B0D12, q[1], q[2], q[3], q[4])
+        ring := after > 0 ? 1 - Abs(after - q[5] * 0.055 - 0.05) / 0.085 : 0
+        if (ring > 0 && q[5])
+            GFill(gr, Round(190 * ring * (1 - q[5] / (o.far + 3))) << 24 | o.acc, q[1], q[2], q[3], q[4])
+    }
+    ; the king's square: goes red, and leaves a hole
+    red := Ease_((s - 0.2) / 0.4), hot := after > 0 ? 0.45 * Max(0, 1 - after / 0.9) : red
+    GFill(gr, Round(255 * Ease_(s / 0.15)) << 24 | Round(40 + 176 * hot) << 16 | Round(14 + 30 * hot) << 8 | Round(20 + 34 * hot), Round(o.x), Round(o.y), Round(o.x + u) - Round(o.x), Round(o.y + o.v) - Round(o.y))
+    DllCall("gdiplus\GdipSetSmoothingMode", "ptr", gr, "int", 4)
+    k := (s - 0.3) / (o.hit - 0.3)
+    if (k > 0 && after < 0.35)                                  ; the strike
+        for p in o.by {
+            a := Min(1, k) ** 2, z := Max(0, after / 0.35), x1 := p[1] + (cx - p[1]) * Ease_(z), y1 := p[2] + (cy - p[2]) * Ease_(z), x2 := p[1] + (cx - p[1]) * a, y2 := p[2] + (cy - p[2]) * a
+            GLine(gr, 0x50000000 | o.acc, u * 0.3 * (1 - z), x1, y1, x2, y2), GLine(gr, 0xFF000000 | o.acc, u * 0.13 * (1 - z), x1, y1, x2, y2), GLine(gr, 0xFFFFFFFF, u * 0.05 * (1 - z), x1, y1, x2, y2)
+        }
+    if (after < 0) {                                            ; the king, shaking more and more
+        DllCall("gdiplus\GdipSetClipRect", "ptr", gr, "float", o.x, "float", o.y, "float", u, "float", o.v, "int", 0)
+        j := u * 0.035 * Max(0, k), Move_(o.x + j * Sin(s * 130), o.y + j * Cos(s * 110))
+        DllCall("gdiplus\GdipFillRectangle", "ptr", gr, "ptr", o.tex, "float", 0, "float", 0, "float", u, "float", o.v)
+        DllCall("gdiplus\GdipResetWorldTransform", "ptr", gr), DllCall("gdiplus\GdipResetClip", "ptr", gr)
+        if (red < 1)                                            ; still turning red
+            GFill(gr, Round(200 * (1 - red)) << 24 | 0x0B0D12, o.x, o.y, u, o.v)
+    } else {
+        if (after < 0.16)
+            GFill(gr, Round(235 * (1 - after / 0.16)) << 24 | 0xFFFFFF, cx - u * (0.5 + 5 * after), cy - u * (0.5 + 5 * after), u * (1 + 10 * after), u * (1 + 10 * after), true)
+        if (after < 0.7)
+            for c in o.chips
+                d := c.v * after * (1 - after * 0.5), z := c.s * (1 - after / 0.7), GFill(gr, 0xFF000000 | (Mod(A_Index, 2) ? o.acc : 0xFFFFFF), cx + Cos(c.a) * d - z / 2, cy + Sin(c.a) * d - z / 2, z, z, true)
+        if (after < 1.5)
+            for b in o.bits {
+                y := o.y + b.y + b.vy * after + 7 * o.v * after * after, z := 1.25 * Min(1, (1.5 - after) / 0.5)
+                if (y > o.h + u)
+                    continue
+                Move_(o.x + b.x + b.vx * after, y), DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", b.spin * after, "int", 0), DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", z, "float", z, "int", 0)
+                DllCall("gdiplus\GdipTranslateTextureTransform", "ptr", o.tex, "float", -b.x, "float", -b.y, "int", 0)
+                DllCall("gdiplus\GdipFillPolygon", "ptr", gr, "ptr", o.tex, "ptr", b.p, "int", 3, "int", 0)
+                DllCall("gdiplus\GdipResetTextureTransform", "ptr", o.tex), DllCall("gdiplus\GdipResetWorldTransform", "ptr", gr)
+            }
+    }
+    ; the word rises out of a line, one letter after the other
+    t := after - 0.5, tall := o.size * 1.3, base := o.top + tall
+    if (t > 0) {
+        DllCall("gdiplus\GdipSetClipRect", "ptr", gr, "float", 0, "float", o.top - tall, "float", o.w, "float", tall * 2, "int", 0)
+        for i, c in o.letters
+            if ((k := (t - i * 0.035) / 0.42) > 0)
+                GText(gr, c[1], c[2] - o.size, o.top + tall * (1 - Ease_(k)), o.size * 2, tall, 0xFFFFFFFF, o.size)
+        DllCall("gdiplus\GdipResetClip", "ptr", gr)
+        wide := o.w * 0.8 * Ease_(t / 0.5), GFill(gr, 0xFF000000 | o.acc, o.w / 2 - wide / 2, base, wide, Max(2, o.w * 0.005))
+        if ((k := Ease_((t - 0.55) / 0.4)) > 0)
+            GText(gr, o.line, 0, base + o.w * (0.02 + 0.02 * (1 - k)), o.w, o.w * 0.07, Round(225 * k) << 24 | 0xFFFFFF, o.w * 0.038)
+    }
+}
 
 ; ---------------------------------------------------------------- the chess clock
 ; Its own clock, only for the moves it plays by itself. At 0:00 it keeps playing, as fast as it can.
