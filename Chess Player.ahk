@@ -15,7 +15,7 @@
 ThinkTime  := 3000    ; ms the engine thinks per move if no range is saved (more = stronger; it uses all CPU cores)
 ThinkMin   := 3000    ; ms - shortest think time (each move picks a random time between Min and Max)
 ThinkMax   := 3000    ; ms - longest think time
-SkillLevel := 20      ; 0 (weak) .. 20 (full strength)
+SkillLevel := 14      ; 0 (weak) .. 20 (full strength); the buttons are in SkillSteps
 DragMoves  := false   ; true = drag pieces instead of click-click
 ClickGap   := 80      ; ms between the two clicks of a move
 StuckMins  := 5       ; auto queue: no move for this many minutes = the game is over   (0 = never)
@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.6"
+ChessVer := "4.6.1"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -33,7 +33,7 @@ Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board"
 ThinkTime := Number(IniRead(Ini, "Settings", "ThinkTime", ThinkTime))
 ThinkMin := Number(IniRead(Ini, "Settings", "ThinkMin", ThinkTime))
 ThinkMax := Number(IniRead(Ini, "Settings", "ThinkMax", ThinkTime))
-SkillLevel := Number(IniRead(Ini, "Settings", "Skill", SkillLevel))
+SkillLevel := SkillNear(Number(IniRead(Ini, "Settings", "Skill", SkillLevel)))
 DragMoves := Number(IniRead(Ini, "Settings", "Drag", DragMoves))
 UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
@@ -1401,7 +1401,7 @@ StyleMove(ms, only, legal) {
     return m
 }
 
-; Below Max it plays weaker, but it doesn't just leave a piece hanging: then it picks again from the moves that don't.
+; It plays weaker than it could, but it doesn't just leave a piece hanging: then it picks again from the moves that don't.
 SafeBest(ms, only, legal) {
     if (SkillLevel >= 20)
         return Eng.Best(ms, "", only)
@@ -3027,12 +3027,20 @@ StylePage() {
 }
 
 ; ---------------------------------------------------------------- page: gameplay
+SkillSteps() => [0, 2, 4, 7, 14]                                ; 1250, 1500, 2000, 2500, 3000 on Stockfish's own scale
+; A level from before 4.6.1 becomes the closest one there is now.
+SkillNear(n) {
+    best := 14
+    for v in SkillSteps()
+        best := Abs(n - v) < Abs(n - best) ? v : best
+    return best
+}
 GameplayPage() {
-    static levels := [0, 2, 5, 12, 20], steps := [100, 200, 300, 500, 700, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000, 15000, 20000, 30000, 45000, 60000]
+    static levels := SkillSteps(), steps := [100, 200, 300, 500, 700, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000, 15000, 20000, 30000, 45000, 60000]
     W := PageStart("gameplay", 880, 720), T := Ui.T, PageHead(W, "Gameplay", "How strong it is, how fast it goes, and how it helps you."), ls := 5, X := 356, WW := 484
     for i, v in levels
         ls := Abs(SkillLevel - v) < Abs(SkillLevel - levels[ls]) ? i : ls
-    RowMake(W, 84, "Strength", "About this Elo. Max never goes easy.", 54), Chips(W, X, 93, WW, 36, ["800", "1000", "1500", "2000", "Max"], ls, (i) => UiSet("Skill", levels[i]))
+    RowMake(W, 84, "Strength", "About this Elo. 3000 is the strongest.", 54), Chips(W, X, 93, WW, 36, ["1250", "1500", "2000", "2500", "3000"], ls, (i) => UiSet("Skill", levels[i]))
 
     RowMake(W, 144, "Think time", "In between these. Common moves go faster.", 54), says := []
     for i, key in ["ThinkMin", "ThinkMax"] {
