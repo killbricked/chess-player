@@ -22,7 +22,7 @@ ClickGap   := 80      ; ms between the two clicks of a move
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
-ChessVer := "3.0.1"
+ChessVer := "3.1"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -35,7 +35,7 @@ DragMoves := Number(IniRead(Ini, "Settings", "Drag", DragMoves))
 UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
 Learned := ""
-PlayStyles := ["Normal", "Aggressive", "Sacrifice", "Checks", "Troll", "Rook army"]
+PlayStyles := ["Normal", "Aggressive", "Sacrifice", "Checks", "Troll", "Rook army", "Knight army", "King walk", "Pawn storm"]
 PlayStyle := IniRead(Ini, "Settings", "Style", "Normal")
 PlayMode := IniRead(Ini, "Settings", "Mode", "Auto")
 HintWins := [], DangerWins := [], BadgeWin := ""
@@ -44,9 +44,10 @@ HintMode := Number(IniRead(Ini, "Settings", "Hints", 2))     ; 1 = piece first, 
 Extras := Number(IniRead(Ini, "Settings", "Extras", 3))      ; 1 = danger warning, 2 = move ratings, 3 = both, 0 = none
 MouseSpeed := Number(IniRead(Ini, "Settings", "MouseSpeed", 2))
 UiSet_Win := ""
+Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 = trash talk, 2 = sounds, 3 = both, 0 = none
+LastG := "", GameWin := ""
 QueueOn := Number(IniRead(Ini, "Settings", "Queue", 0))      ; 1 = start the next bot game by itself
 QBtns := QueueLoad()
-Bm := {running: false}, BmWin := "", BmShowOpt := ""
 Themes := Map(
     "Dark", {bg: "0E1014", card: "171A21", line: "232733", txt: "E8EAF0", dim: "7D8496", acc: "4DF0A0", btn: "2A2F3B", btnH: "3A4152"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265B), iconFont: "Segoe UI Symbol", go: "START", say: ""},
@@ -57,7 +58,7 @@ Themes := Map(
     "Lichess", {bg: "161512", card: "262421", line: "3A3835", txt: "DDDDDD", dim: "999999", acc: "3692E7", btn: "34322E", btnH: "44423D"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
 ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
-Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0}
+Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: ""}
 Eng := ""
 Ui := ""
 OnExit(ChessExit)
@@ -72,6 +73,12 @@ F8:: NextHint()
 F9:: QueueMark()
 ^F12:: ExitApp()
 ^F11:: UiToggle()
+#HotIf GameOpen() && WinActive("ahk_id " GameWin.Hwnd)
+Left:: ReplayTo(GameWin.at - 1)
+Right:: ReplayTo(GameWin.at + 1)
+Home:: ReplayTo(0)
+End:: ReplayTo(999)
+#HotIf
 
 ChessExit(*) {
     if IsObject(Eng)
@@ -146,10 +153,6 @@ ToggleRun() {
         Say("Stopped. F12 to start again.")
         return
     }
-    if Bm.running {
-        Say("Stop the bot match first.")
-        return
-    }
     if !Brd.w {
         Say("Mark the board first: hover its TOP-LEFT corner and press F11")
         return
@@ -175,6 +178,9 @@ GameLoop() {
             msg := "Stopped: " e.Message, Note("Stopped: " e.Message " (line " e.Line ") " Gm.why), Say(msg)
         Gm.play := false
         try LearnFromGame()
+        try KeepGame()
+        catch as e
+            Note("Looking back failed: " e.Message)
         empty := Gm.played ? 0 : empty + 1
         if (Gm.quit || !QueueOn || !QBtns.Length || empty > 2)
             break
@@ -433,8 +439,7 @@ LearnFromGame() {
 
 PlayGame() {
     SetupGame()
-    Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := false, Gm.rated := ""
-    UiLabels("play")
+    Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := false, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := ""
     UiBoard(), UiMoves(), UiInfo()
     Say((PlayMode = "Manual" ? "You are " : "Playing ") (Gm.my = "w" ? "white" : "black") ". F12 = stop")
     while Gm.running {
@@ -443,7 +448,7 @@ PlayGame() {
         if !legal.Length {
             res := !KingInCheck(Gm.board, Turn()) ? "Draws" : Turn() = Gm.my ? "Losses" : "Wins"
             if Gm.played                                        ; not when I was started on a finished board
-                AddResult(res), Note("Game over: " res)
+                AddResult(res), GameEnded(res), Note("Game over: " res)
             Say((res = "Wins" ? "Checkmate, you won!" : res = "Losses" ? "Checkmate, you lost." : "Stalemate, it's a draw.") " F12 for a new game.")
             return
         }
@@ -496,7 +501,7 @@ PlayGame() {
                 for m in did
                     Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m), Gm.last := m
                 Gm.played := true
-                UiBoard(), UiMoves(), UiInfo()
+                UiBoard(), UiMoves(), UiInfo(), MoveFx()
                 continue
             }
             before := Look(Gm.board), next := ApplyMove(Gm.board, best)
@@ -543,7 +548,7 @@ PlayGame() {
             Gm.board := next, Gm.moves.Push(best), Gm.last := best, Gm.played := true
             if (reply != "")                                    ; they answered before the animation ended
                 Gm.board := ApplyMove(Gm.board, reply), Gm.moves.Push(reply), Gm.last := reply
-            UiBoard(), UiMoves(), UiInfo()
+            UiBoard(), UiMoves(), UiInfo(), MoveFx()
             Say("Played " UiMoveText(best) ". Waiting for the computer...")
         } else {
             if (Gm.rated != "") {
@@ -567,7 +572,7 @@ PlayGame() {
             for m in did
                 Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m), Gm.last := m
             Gm.played := true
-            UiBoard(), UiMoves(), UiInfo()
+            UiBoard(), UiMoves(), UiInfo(), MoveFx()
         }
     }
 }
@@ -1237,8 +1242,8 @@ Diffs(a, b) {
 ; ---------------------------------------------------------------- play styles
 ; Stockfish scores every move, then the style picks one it likes that doesn't give the game away.
 StyleMove(ms, only, legal) {
-    if (PlayStyle = "Rook army")
-        return RookMove(ms, only)
+    if (PlayStyle = "Rook army" || PlayStyle = "Knight army")
+        return ArmyMove(ms, only, PlayStyle = "Rook army" ? "r" : "n")
     plain := PlayStyle = "Normal" || PlayStyle = "Troll" && (Gm.fen != "" || Gm.moves.Length >= 14)
     if (PlayStyle = "Checks") {
         plain := true
@@ -1259,7 +1264,7 @@ StyleMove(ms, only, legal) {
     }
     pick := top
     if (top.val < 90000) {                                      ; a forced mate is always taken
-        most := -99999
+        most := -99999, seen := Been(&idle)
         for x in lines {
             drop := top.val - x.val, like := ""
             if (x.val < -90000)
@@ -1280,6 +1285,10 @@ StyleMove(ms, only, legal) {
                 case "Troll":
                     if (drop <= 150 && x.val >= -130)
                         like := Silly(x.m) * 40 - drop / 4 + Random(0, 40)
+                case "King walk", "Pawn storm":
+                    walk := PlayStyle = "King walk", k := Letters(ApplyMove(Gm.board, x.m)) foe, been_ := seen.Has(k) ? seen[k] : 0
+                    if (been_ < 2 && (top.val >= 300 ? x.val >= 200 && drop <= 400 : drop <= (walk ? 170 : 100) && x.val >= -170))
+                        like := (walk ? (idle < 10 ? Stroll(x.m, mine) : 0) : Storm(x.m, mine, foe)) - drop * (top.val >= 300 ? 0.25 : walk ? 0.3 : 0.8) - been_ * 100
             }
             if (like != "" && like > most)
                 most := like, pick := x
@@ -1289,8 +1298,8 @@ StyleMove(ms, only, legal) {
     return pick.m
 }
 
-; Rook army: win first, then turn every pawn into a rook, and only then checkmate.
-RookMove(ms, only) {
+; Rook or knight army: win first, then turn every pawn into one of those, and only then checkmate.
+ArmyMove(ms, only, want) {
     static worth := Map("p", 3, "n", 3, "b", 3, "r", 5, "q", 9, "k", 0)
     mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 500), only)
     if !lines.Length
@@ -1299,29 +1308,23 @@ RookMove(ms, only) {
     IsMine(p) => p != "." && (p == (mine = "w" ? StrUpper(p) : StrLower(p)))
     for p in Gm.board
         pawns += p = "p" && IsMine(p)
-    seen := Map(), seen.CaseSense := "On", b := Gm.start, idle := 0, side := Gm.first
-    for m in Gm.moves {                                         ; where we have been, and how long nothing has happened
-        if (side = mine)
-            idle := b[Sq(SubStr(m, 1, 2)) + 1] = "p" || b[Sq(SubStr(m, 3, 2)) + 1] != "." ? 0 : idle + 1
-        b := ApplyMove(b, m), side := side = "w" ? "b" : "w"
-        k := Letters(b) side, seen[k] := seen.Has(k) ? seen[k] + 1 : 1
-    }
-    if (top.val < 400) {                                        ; not winning yet: just play well, but take the rook if it's as good
+    seen := Been(&idle)
+    if (top.val < 400) {                                        ; not winning yet: just play well, but take the piece I want if it's as good
         if (StrLen(top.m) = 5)
             for x in lines
-                if (x.m = SubStr(top.m, 1, 4) "r" && (x.val >= 300 || top.val - x.val <= 100))
+                if (x.m = SubStr(top.m, 1, 4) want && (x.val >= 300 || top.val - x.val <= 100))
                     pick := x
     } else if (pawns && idle < 14 && Gm.moves.Length < 260) {
         most := -99999
         for x in lines {
             promo := SubStr(x.m, 5)
-            if (x.val < (promo = "r" ? 250 : 350) || promo != "" && promo != "r" || x.mate && x.score = 1 && (promo = "" || pawns > 1))
+            if (x.val < (promo = want ? 250 : 350) || promo != "" && promo != want || x.mate && x.score = 1 && (promo = "" || pawns > 1))
                 continue
             from := Sq(SubStr(x.m, 1, 2)), to := Sq(SubStr(x.m, 3, 2)), p := Gm.board[from + 1], got := Gm.board[to + 1]
-            after := ApplyMove(Gm.board, x.m), k := Letters(after) foe, been := seen.Has(k) ? seen[k] : 0
-            if (been >= 2)
+            after := ApplyMove(Gm.board, x.m), k := Letters(after) foe, times := seen.Has(k) ? seen[k] : 0
+            if (times >= 2)
                 continue
-            like := (promo = "r" ? 1000 : 0) + (got != "." ? 60 + worth[StrLower(got)] * 20 : 0) - been * 80 - (Min(top.val, 1500) - Min(x.val, 1500)) / 15 + (x == top ? 10 : 0)
+            like := (promo = want ? 1000 : 0) + (got != "." ? 60 + worth[StrLower(got)] * 20 : 0) - times * 80 - (Min(top.val, 1500) - Min(x.val, 1500)) / 15 + (x == top ? 10 : 0)
             row := mine = "w" ? to // 8 : 7 - to // 8, up := mine = "w" ? 8 : -8
             if (p = "p")
                 like += 30 + row * 8
@@ -1349,6 +1352,40 @@ RookMove(ms, only) {
     return pick.m
 }
 
+; How often each position has been on the board, and for how many of my moves nothing has been taken or pushed.
+Been(&idle) {
+    seen := Map(), seen.CaseSense := "On", b := Gm.start, idle := 0, side := Gm.first
+    for m in Gm.moves {
+        if (side = Gm.my)
+            idle := b[Sq(SubStr(m, 1, 2)) + 1] = "p" || b[Sq(SubStr(m, 3, 2)) + 1] != "." ? 0 : idle + 1
+        b := ApplyMove(b, m), side := side = "w" ? "b" : "w"
+        k := Letters(b) side, seen[k] := seen.Has(k) ? seen[k] + 1 : 1
+    }
+    return seen
+}
+
+; King walk: out of the castle and up the board. Everything else is only there to let it through.
+Stroll(m, mine) {
+    a := Sq(SubStr(m, 1, 2)), b := Sq(SubStr(m, 3, 2)), p := Gm.board[a + 1]
+    if (p != "k")
+        return p = "p" && Mod(a, 8) >= 3 && Mod(a, 8) <= 5 && Gm.moves.Length < 4 ? 15 : 0
+    if (Abs(Mod(a, 8) - Mod(b, 8)) = 2)
+        return -80                                              ; no hiding
+    up := (b // 8 - a // 8) * (mine = "w" ? 1 : -1)
+    return up > 0 ? 120 : up = 0 ? 50 : 15
+}
+
+; Pawn storm: the further up and the nearer their king, the better.
+Storm(m, mine, foe) {
+    a := Sq(SubStr(m, 1, 2)), b := Sq(SubStr(m, 3, 2)), k := 0
+    if (Gm.board[a + 1] != "p")
+        return 0
+    for i, q in Gm.board
+        if (q == (foe = "w" ? "K" : "k"))
+            k := i - 1
+    return 50 + (mine = "w" ? b // 8 : 7 - b // 8) * 5 + (Abs(Mod(b, 8) - Mod(k, 8)) <= 2 ? 25 : 0)
+}
+
 ; Is one of my pawns somewhere behind this square, waiting to get past?
 Behind(board, at, up, mine) {
     i := at - up
@@ -1360,12 +1397,12 @@ Behind(board, at, up, mine) {
     return false
 }
 
-; ---- the promotion menu: where the rook is
+; ---- the promotion menu: where the rook and the knight are
 ; Every game lays it out its own way. What worked before is kept as [column of the pawn, x, y], measured in squares.
-PromoSpots() {
+PromoSpots(want := "r") {
     out := []
     Loop 4 {
-        p := StrSplit(IniRead(Ini, "Promotion", "R" A_Index, ""), "|")
+        p := StrSplit(IniRead(Ini, "Promotion", StrUpper(want) A_Index, ""), "|")
         if (p.Length = 3)
             out.Push([Number(p[1]), Number(p[2]), Number(p[3])])
     }
@@ -1405,24 +1442,25 @@ PromoSees(col, ms) {
     return ""
 }
 
-PickRook(to) {
-    col := Gm.flip ? 7 - Mod(to, 8) : Mod(to, 8), sq := Brd.w / 8, spots := PromoSpots(), at := PromoSpot(col, spots), ask := IniRead(Ini, "Promotion", "Ask", 0)
+PickPiece(to, want := "r") {
+    askKey := want = "r" ? "Ask" : "AskN", name := want = "r" ? "rook" : "knight"
+    col := Gm.flip ? 7 - Mod(to, 8) : Mod(to, 8), sq := Brd.w / 8, spots := PromoSpots(want), at := PromoSpot(col, spots), ask := IniRead(Ini, "Promotion", askKey, 0)
     known := at != ""
     if (known || !spots.Length && !ask) {
         if !known
-            at := [col + 0.5, 2.5]                              ; the usual order: queen, knight, rook, bishop
+            at := [col + 0.5, want = "r" ? 2.5 : 1.5]                              ; the usual order: queen, knight, rook, bishop
         PromoClick(Round(Brd.x + at[1] * sq), Round(Brd.y + at[2] * sq))
         p := PromoSees(col, 2500)
-        if (p = "r")
-            return known ? 0 : PromoKeep(spots, col, at[1], at[2])
-        IniWrite 1, Ini, "Promotion", "Ask"
+        if (p = want)
+            return known ? 0 : PromoKeep(spots, col, at[1], at[2], want)
+        IniWrite 1, Ini, "Promotion", askKey
         if (p != "") {
-            Note("Promotion: clicked for a rook and got " p), PromoForget()
+            Note("Promotion: clicked for a " name " and got " p), PromoForget(want)
             return
         }
     }
-    Say("Click the ROOK in the menu yourself this once. I'll remember where it is.")
-    Note("Promotion: asking for the rook")
+    Say("Click the " StrUpper(name) " in the menu yourself this once. I'll remember where it is.")
+    Note("Promotion: asking for the " name)
     t := A_TickCount
     while (Gm.running && A_TickCount - t < 30000) {
         if !PromoPressed(&x, &y) {
@@ -1430,8 +1468,8 @@ PickRook(to) {
             continue
         }
         p := PromoSees(col, 2500)
-        if (p = "r")
-            return PromoKeep(spots, col, (x - Brd.x) / sq, (y - Brd.y) / sq)
+        if (p = want)
+            return PromoKeep(spots, col, (x - Brd.x) / sq, (y - Brd.y) / sq, want)
         if (p != "")
             return
     }
@@ -1450,20 +1488,20 @@ PromoPressed(&x, &y) {
     return true
 }
 
-PromoKeep(spots, col, x, y) {
+PromoKeep(spots, col, x, y, want) {
     spots.Push([col, Round(x, 2), Round(y, 2)])
     while (spots.Length > 4)
         spots.RemoveAt(1)
-    PromoForget()
+    PromoForget(want)
     for i, s in spots
-        IniWrite s[1] "|" s[2] "|" s[3], Ini, "Promotion", "R" i
-    Note("Promotion: the rook is at " Round(x, 2) "," Round(y, 2) " for column " col)
+        IniWrite s[1] "|" s[2] "|" s[3], Ini, "Promotion", StrUpper(want) i
+    Note("Promotion: " want " is at " Round(x, 2) "," Round(y, 2) " for column " col)
 }
 
 ; Forgets the places, but not that guessing went wrong.
-PromoForget() {
+PromoForget(want) {
     Loop 4
-        try IniDelete Ini, "Promotion", "R" A_Index
+        try IniDelete Ini, "Promotion", StrUpper(want) A_Index
 }
 
 ; How much a move goes for the enemy king.
@@ -1877,6 +1915,9 @@ AddResult(which, by := 1) {
     if (n + by < 0)
         return
     IniWrite n + by, Ini, "Stats", which
+    top := Max(run, Number(IniRead(Ini, "Stats", "Best", 0)))
+    if (which = "Wins")                                        ; the longest streak; undoing a click undoes that too
+        IniWrite(by > 0 ? Max(top, run + 1) : run > 0 && run = top ? run - 1 : top, Ini, "Stats", "Best")
     if (by > 0)                                                 ; the streak: above 0 = wins in a row, below = losses
         IniWrite(which = "Wins" ? Max(run, 0) + 1 : which = "Losses" ? Min(run, 0) - 1 : 0, Ini, "Stats", "Streak")
     else if (which = "Wins" && run > 0 || which = "Losses" && run < 0)
@@ -1887,10 +1928,10 @@ AddResult(which, by := 1) {
 UiStats() {
     if !IsObject(Ui)
         return
-    run := Number(IniRead(Ini, "Stats", "Streak", 0))
+    run := Number(IniRead(Ini, "Stats", "Streak", 0)), best := Max(run, Number(IniRead(Ini, "Stats", "Best", 0)))
     Ui.wins.Value := "W " IniRead(Ini, "Stats", "Wins", 0), Ui.losses.Value := "L " IniRead(Ini, "Stats", "Losses", 0)
     Ui.draws.Value := "D " IniRead(Ini, "Stats", "Draws", 0)
-    Ui.streak.Value := run > 1 ? run " wins in a row" : run < -1 ? -run " losses in a row" : ""
+    Ui.streak.Value := (run > 1 ? run " in a row" : run < -1 ? -run " losses in a row" : "") (best > 1 && run >= -1 ? (run > 1 ? "  " Chr(0xB7) "  best " best : "best streak " best) : "")
 }
 ; Their move when the square it went to can't be made out: the one move that explains the board better than
 ; "nothing happened". Squares I only guessed count as covered.
@@ -1953,9 +1994,9 @@ PlayMove(m) {
         Settle(b[1], b[2])
         Click
     }
-    if (SubStr(m, 5) = "r") {
+    if (SubStr(m, 5) = "r" || SubStr(m, 5) = "n") {
         Sleep 350
-        PickRook(Sq(SubStr(m, 3, 2)))
+        PickPiece(Sq(SubStr(m, 3, 2)), SubStr(m, 5))
     } else if (StrLen(m) = 5) {
         Sleep 350
         Settle(b[1], b[2] + Round((InStr("qnrb", SubStr(m, 5)) - 1) * Brd.h / 8))
@@ -2396,7 +2437,6 @@ UiInit() {
     Ui.SetFont("s" T.tsize " Bold c" T.txt, "Segoe UI")
     Ui.AddText(Format("x{} y12 w146 h24 +0x200 BackgroundTrans", M + 34), T.title)
     Ui.SetFont("s13 Norm c" T.txt, "Segoe UI Symbol")
-    UiButton(W - 144, 10, 28, 28, Chr(0x2694), BotMatchOpen, T.card, T.btnH)
     UiButton(W - 110, 10, 28, 28, Chr(0x2699), (*) => UiSettings(), T.card, T.btnH)
     Ui.SetFont("s11")
     UiButton(W - 76, 10, 28, 28, Chr(0x2013), (*) => UiToggle(), T.card, T.btnH)
@@ -2458,6 +2498,9 @@ UiInit() {
     y += 38
     Ui.queue := UiButton(M, y, 194, 32, "", (*) => QueueToggle(), T.btn, T.btnH)
     UiButton(M + 200, y, 108, 32, "SET BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
+
+    y += 38
+    UiButton(M, y, W - 2 * M, 32, "LAST GAME AND STATS", LastOpen, T.btn, T.btnH)
 
     y += 44
     Ui.AddText(Format("x0 y{} w{} h1 Background{}", y, W, T.line))
@@ -2543,6 +2586,8 @@ UiStatus(msg, col := "") {
         : InStr(msg, "Thinking") ? "FFD166" : InStr(msg, "Your turn") = 1 ? "4DF0A0" : Ui.T.txt
     if (Ui.T.say != "")
         msg := Ui.T.say msg
+    if (Gm.talk != "" && A_TickCount < Gm.talkTill && StrLen(msg) <= 46)
+        msg .= "`n" Gm.talk
     Ui.status.SetFont("c" c)
     Ui.status.Value := msg
 }
@@ -2577,6 +2622,310 @@ UiQueue() {
     Ui.queue.SetFont("c" (on ? "FFFFFF" : Ui.T.dim)), Ui.queue.Opt("Background" b.col), Ui.queue.Redraw()
 }
 
+; ---------------------------------------------------------------- trash talk and sounds
+; Looks at the moves since last time. The biggest thing that happened gets the sound, and maybe a line in the panel.
+MoveFx() {
+    n := Gm.moves.Length
+    if (Gm.fxN > n)                                             ; the board was read again
+        Gm.fxN := Max(0, n - 1)
+    if (Gm.fxN = n || !Gm.HasProp("start"))
+        return
+    b := Gm.start, side := Gm.first, top := 0, what := "", piece := ""
+    for i, m in Gm.moves {
+        after := ApplyMove(b, m), other := side = "w" ? "b" : "w"
+        if (i > Gm.fxN) {
+            me := side = Gm.my, p := b[Sq(SubStr(m, 1, 2)) + 1], got := b[Sq(SubStr(m, 3, 2)) + 1]
+            if (got = "." && p = "p" && SubStr(m, 1, 1) != SubStr(m, 3, 1))
+                got := "p"                                      ; en passant
+            rank := StrLen(m) = 5 ? 4 : KingInCheck(after, other) ? 3 : got != "." ? 2 : 0
+            if (rank && rank >= top)
+                top := rank, what := rank = 4 ? (me ? "promo" : "promoed") : rank = 3 ? (me ? "check" : "checked") : me ? "take" : "lose", piece := StrLower(got)
+        }
+        b := after, side := other
+    }
+    Gm.fxN := n
+    if !top
+        return
+    PlayFx(what = "promoed" ? "lose" : what = "checked" ? "check" : what)
+    if (Random(1, 100) <= (top = 2 && piece = "p" ? 35 : 80))
+        Talk(what, piece)
+}
+
+Talk(what, piece := "") {
+    static last := "", names := Map("p", "pawn", "n", "knight", "b", "bishop", "r", "rook", "q", "queen"), lines := Map(
+        "take", ["Yoink. My {} now.", "Thanks for the free {}.", "Were you using that {}?", "One {} to go, please.", "Your {} had a good run.", "Bye bye, {}.", "That {} never saw it coming."],
+        "lose", ["I didn't like that {} anyway.", "Enjoy the {}. It's a trap. Maybe.", "Fine, keep the {}.", "That {} was on its last day.", "All part of the plan. I think."],
+        "check", ["Knock knock. It's check.", "Run, little king, run.", "Check! Did that wake you up?", "Hey king, nice castle. Shame.", "Your king looks nervous."],
+        "checked", ["Rude. I was sitting there.", "Ooh, a check. Scary.", "My king needed the exercise.", "Is that all you've got?"],
+        "promo", ["From pawn to legend.", "New piece just dropped.", "Look who got promoted!", "Working hard pays off, kids."],
+        "promoed", ["Hey, that's my move.", "Okay, that one's annoying."],
+        "Wins", ["GG. Go charge your battery.", "Too easy. Next!", "Tell the other bots about me.", "Beep boop, you lose.", "I wasn't even trying."],
+        "Losses", ["My mouse slipped.", "It was lag. Definitely lag.", "I let you have that one.", "Best of three?"],
+        "Draws", ["A draw? How boring.", "Let's say I won that.", "We both lose, then."])
+    if !(Fun & 1)
+        return
+    Loop 6 {
+        txt := lines[what][Random(1, lines[what].Length)]
+        if (txt != last)
+            break
+    }
+    last := txt, Gm.talk := StrReplace(txt, "{}", names.Has(piece) ? names[piece] : "piece"), Gm.talkTill := A_TickCount + 9000
+}
+
+; Made here instead of kept in sound files, so the script is all anyone needs. Each note is [pitch, milliseconds].
+PlayFx(name) {
+    static made := Map(), notes := Map("take", [[540, 40], [270, 100]], "lose", [[310, 70], [185, 150]], "check", [[880, 80], [1175, 150]]
+        , "promo", [[523, 70], [659, 70], [784, 70], [1047, 220]], "Wins", [[523, 110], [659, 110], [784, 110], [1047, 230], [784, 110], [1047, 520]]
+        , "Losses", [[392, 230], [370, 230], [349, 230], [330, 620]], "Draws", [[440, 150], [440, 260]])
+    if !(Fun & 2)
+        return
+    if !made.Has(name)
+        made[name] := MakeWav(notes[name])
+    DllCall("winmm\PlaySoundW", "ptr", made[name], "ptr", 0, "uint", 7)          ; carries on while the game does
+}
+
+MakeWav(notes) {
+    rate := 22050, n := 0
+    for x in notes
+        n += rate * x[2] // 1000
+    w := Buffer(44 + n * 2, 0), at := 44
+    StrPut("RIFF", w, 4, "CP0"), NumPut("uint", 36 + n * 2, w, 4), StrPut("WAVEfmt ", w.Ptr + 8, 8, "CP0")
+    NumPut("uint", 16, "ushort", 1, "ushort", 1, "uint", rate, "uint", rate * 2, "ushort", 2, "ushort", 16, w, 16)
+    StrPut("data", w.Ptr + 36, 4, "CP0"), NumPut("uint", n * 2, w, 40)
+    for x in notes {
+        c := rate * x[2] // 1000, k := 6.2831853 * x[1] / rate
+        Loop c {
+            i := A_Index, v := (Sin(k * i) + 0.35 * Sin(2 * k * i)) * Exp(-3 * i / c) * Min(1, i / 60, (c - i) / 60)
+            NumPut("short", Round(v * 8500), w, at), at += 2
+        }
+    }
+    return w
+}
+
+; ---------------------------------------------------------------- the last game: how it went, and playing it back
+GameEnded(res) {
+    Gm.result := res, PlayFx(res), Talk(res)
+    IniWrite Number(IniRead(Ini, "Styles", PlayStyle " " res, 0)) + 1, Ini, "Styles", PlayStyle " " res
+}
+
+KeepGame() {
+    global LastG
+    if (!Gm.played || !Gm.HasProp("start") || Gm.moves.Length < (Gm.result != "" ? 2 : 10))
+        return
+    LastG := {start: Gm.start, first: Gm.first, my: Gm.my, flip: Gm.flip, fen: Gm.fen, moves: Gm.moves.Clone(), res: Gm.result, style: PlayStyle, vals: [], best: [], busy: false}
+    SaveLast()
+    if (Gm.result = "" || Gm.quit)                              ; stopped by hand: looked at when you open it
+        return
+    if IsObject(Ui)
+        Ui.moves.Value := "Looking back at the game..."
+    if Analyse(LastG, QueueOn ? 4000 : 7000, () => Gm.quit) && IsObject(Ui)
+        Ui.moves.Value := Summary(LastG)
+    else
+        UiMoves()
+    if GameOpen()
+        LastOpen()
+}
+
+; Scores every position of a game. stop() saying yes ends it early.
+Analyse(g, ms, stop) {
+    if (g.busy || !IsObject(Eng))
+        return false
+    g.busy := true, vals := [], best := [], part := [], each := Max(25, Min(150, ms // (g.moves.Length + 1)))
+    try {
+        Loop g.moves.Length + 1 {
+            if stop()
+                return false
+            if (A_Index > g.moves.Length && g.res != "")
+                vals.Push(g.res = "Draws" ? 0 : -100000), best.Push("-")       ; whoever's turn it is has been mated
+            else {
+                Eng.Position(part, g.fen), r := Eng.Rate(each), vals.Push(r.val), best.Push(r.m = "" ? "-" : r.m)
+            }
+            if (A_Index <= g.moves.Length)
+                part.Push(g.moves[A_Index])
+        }
+    } finally
+        g.busy := false
+    g.vals := vals, g.best := best
+    SaveLast()
+    return true
+}
+
+; Per move: how much winning chance it gave away. Then how good each side was, and my best and worst move.
+Judge(g) {
+    j := {lost: [], mark: [], me: 0, bot: 0, meBad: 0, botBad: 0, good: 0, bad: 0}
+    if !g.vals.Length
+        return j
+    sum := Map(true, 0, false, 0), n := Map(true, 0, false, 0), side := g.first, most := -1, worst := 5, was := 0, b := g.start
+    for i, m in g.moves {
+        me := side = g.my, lost := m = g.best[i] ? 0 : Max(0, Chance(g.vals[i]) - Chance(-g.vals[i + 1]))
+        j.lost.Push(lost), j.mark.Push(m = g.best[i] || lost <= 0.5 ? "*" : lost <= 2 ? "!" : lost <= 5 ? "+" : lost <= 10 ? "?!" : lost <= 20 ? "?" : "??")
+        sum[me] += Max(0, Min(100, 103.1668 * Exp(-0.04354 * lost) - 3.1669)), n[me]++
+        if (lost > 10)
+            me ? j.meBad++ : j.botBad++
+        if me {
+            like := was + (b[Sq(SubStr(m, 3, 2)) + 1] != "." ? 8 : 0) + (g.vals[i + 1] < -99000 ? 25 : 0)
+            if (lost <= 2 && like > most)                       ; made the most of their mistake, or finished it
+                most := like, j.good := i
+            if (lost > worst)
+                worst := lost, j.bad := i
+        }
+        b := ApplyMove(b, m), was := me ? 0 : lost, side := side = "w" ? "b" : "w"
+    }
+    j.me := n[true] ? Round(sum[true] / n[true]) : 0, j.bot := n[false] ? Round(sum[false] / n[false]) : 0
+    return j
+}
+
+MoveNo(g, i) => (i + (g.first = "b" ? 2 : 1)) // 2 (Mod(i + (g.first = "b"), 2) ? ". " : "... ")
+
+Summary(g) {
+    j := Judge(g)
+    return "You " j.me "%    Bot " j.bot "%`r`n"
+        . "Best:   " (j.good ? MoveNo(g, j.good) UiMoveText(g.moves[j.good]) : "nothing special") "`r`n"
+        . "Worst:  " (j.bad ? MoveNo(g, j.bad) UiMoveText(g.moves[j.bad]) "  " j.mark[j.bad] : "none, clean game") "`r`n"
+        . "Mistakes:  you " j.meBad ", bot " j.botBad
+}
+
+Together(arr, by := " ") {
+    s := ""
+    for x in arr
+        s .= (A_Index > 1 ? by : "") x
+    return s
+}
+
+SaveLast() {
+    g := LastG
+    for k, v in Map("Start", Together(g.start, ""), "First", g.first, "My", g.my, "Flip", g.flip, "Fen", g.fen, "Moves", Together(g.moves), "Result", g.res, "Style", g.style, "Vals", Together(g.vals), "Best", Together(g.best))
+        IniWrite v, Ini, "LastGame", k
+}
+
+LoadLast() {
+    global LastG
+    Get(k) => IniRead(Ini, "LastGame", k, "")
+    if (IsObject(LastG) || StrLen(Get("Start")) != 64 || Get("Moves") = "")
+        return
+    g := {start: StrSplit(Get("Start")), first: Get("First"), my: Get("My"), flip: Get("Flip") = "1", fen: Get("Fen"), moves: StrSplit(Get("Moves"), " "), res: Get("Result"), style: Get("Style"), vals: [], best: [], busy: false}
+    if (Get("Vals") != "" && Get("Best") != "") {
+        for v in StrSplit(Get("Vals"), " ")
+            g.vals.Push(Number(v))
+        g.best := StrSplit(Get("Best"), " ")
+    }
+    if (g.vals.Length != g.moves.Length + 1 || g.best.Length != g.vals.Length)
+        g.vals := [], g.best := []
+    LastG := g
+}
+
+GameOpen() {
+    try return IsObject(GameWin) && WinExist("ahk_id " GameWin.Hwnd)
+    return false
+}
+
+LastOpen(*) {
+    global GameWin
+    LoadLast()
+    at := ""
+    if GameOpen() {
+        GameWin.GetPos(&gx, &gy), at := " x" gx " y" gy
+        GameWin.Destroy()
+    }
+    T := IsObject(Ui) ? Ui.T : Themes["Dark"], g := LastG
+    W := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Last game")
+    GameWin := W, W.T := T, W.at := 0
+    W.BackColor := T.bg
+    W.SetFont("s15 Bold c" T.txt, "Segoe UI"), W.AddText("x22 y16 w384", "Last game")
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI")
+    W.AddText("x22 y+2 w384", !IsObject(g) ? "Play one, then come back here." : (g.res = "Wins" ? "You won" : g.res = "Losses" ? "You lost" : g.res = "Draws" ? "Draw" : "Stopped early") "  " Chr(0xB7) "  you were " (g.my = "w" ? "white" : "black") "  " Chr(0xB7) "  " g.style (g.fen != "" ? "  " Chr(0xB7) "  from the middle on" : ""))
+    W.pic := W.AddPicture("x22 y72 w384 h384")
+    W.SetFont("s10 Norm c" T.txt), W.say := W.AddText("x22 y466 w384 h40", "")
+    W.SetFont("s10 Bold c" T.txt)
+    for i, b in [["START", 52, (*) => ReplayTo(0)], [Chr(0x25C0), 52, (*) => ReplayTo(W.at - 1)], [Chr(0x25B6), 52, (*) => ReplayTo(W.at + 1)], ["END", 52, (*) => ReplayTo(999)], ["NEXT MISTAKE", 144, (*) => ReplayMistake()]] {
+        c := W.AddText(Format("x{} y512 w{} h34 Center +0x200 Background{}", 22 + (i - 1) * 60, b[2], T.btn), b[1])
+        c.OnEvent("Click", b[3]), c.OnEvent("DoubleClick", b[3])
+    }
+    W.SetFont("s10 Norm c" T.txt, "Consolas"), W.sum := W.AddText("x424 y22 w270 h84", "")
+    W.SetFont("s10 Norm c" T.txt, "Consolas"), W.list := W.AddListBox("x424 y112 w270 h230 AltSubmit Background" T.card, [])
+    W.list.OnEvent("Change", (c, *) => ReplayTo(c.Value - 1))
+    W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText("x424 y352 w270", "WINS BY PLAY STYLE")
+    W.SetFont("s10 Norm c" T.txt, "Segoe UI"), rows := 0
+    for name in PlayStyles {
+        won := IniRead(Ini, "Styles", name " Wins", 0), lost := IniRead(Ini, "Styles", name " Losses", 0), drew := IniRead(Ini, "Styles", name " Draws", 0)
+        if (won + lost + drew = 0)
+            continue
+        W.AddText(Format("x424 y{} w130", 370 + rows * 20), name), W.AddText(Format("x554 y{} w140", 370 + rows * 20), won " won, " lost " lost" (drew ? ", " drew " drew" : "")), rows++
+    }
+    if !rows
+        W.AddText("x424 y370 w270", "Counts from the next game you finish.")
+    ReplayFill()
+    W.OnEvent("Escape", (*) => W.Destroy())
+    W.Show("w716 h564" (at != "" ? at : ""))
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", W.Hwnd, "uint", 20, "int*", 1, "uint", 4)
+    if (!IsObject(g) || g.vals.Length || g.busy)
+        return
+    W.sum.Value := Gm.loop ? "I'll look at this one`nwhen I'm not playing." : "Looking back at the game..."
+    if !Gm.loop
+        SetTimer LastLook, -50
+}
+
+; A game that was stopped by hand, or one from before the player was closed, is looked at now.
+LastLook() {
+    global Eng
+    if !IsObject(Eng)
+        Eng := MakeEngine()
+    if (!IsObject(Eng) || Gm.loop || !GameOpen())
+        return
+    ok := Analyse(LastG, 7000, () => Gm.loop || !GameOpen())
+    if GameOpen()
+        ok ? ReplayFill() : (GameWin.sum.Value := "Open this again after the game.")
+}
+
+ReplayFill() {
+    W := GameWin, g := LastG
+    W.list.Delete()
+    if !IsObject(g) {
+        BoardPic(W.pic, StartBoard(), false, 48, W.T)
+        return
+    }
+    W.judge := Judge(g), rows := ["Start"]
+    for i, m in g.moves
+        rows.Push(Format("{:-8}", MoveNo(g, i)) UiMoveText(m) (W.judge.mark.Length ? "  " (W.judge.mark[i] = "*" ? Chr(0x2605) : W.judge.mark[i]) : ""))
+    W.list.Add(rows)
+    if g.vals.Length
+        W.sum.Value := StrReplace(Summary(g), "`r")
+    ReplayTo(W.at)
+}
+
+ReplayTo(k) {
+    static says := Map("*", "Best move", "!", "Excellent", "+", "Good", "?!", "Inaccuracy", "?", "Mistake", "??", "Blunder")
+    if (!GameOpen() || !IsObject(LastG))
+        return
+    W := GameWin, g := LastG, k := Max(0, Min(g.moves.Length, k)), W.at := k, b := g.start
+    Loop k
+        b := ApplyMove(b, g.moves[A_Index])
+    opt := {hi: Map(), arrows: []}, txt := "The start. Use the arrow keys or click a move."
+    if k {
+        m := g.moves[k], opt.hi[Sq(SubStr(m, 1, 2))] := 0x90F5F682, opt.hi[Sq(SubStr(m, 3, 2))] := 0x90F5F682
+        txt := (Mod(k, 2) = (g.first = g.my) ? "You" : "Bot") ": " UiMoveText(m)
+        if W.judge.mark.Length {
+            mark := W.judge.mark[k], txt .= "   " says[mark]
+            if (InStr(mark, "?") && StrLen(g.best[k]) >= 4)
+                txt .= ". Better was " UiMoveText(g.best[k]), opt.arrows.Push([g.best[k], 0xC081B64C])
+        }
+    }
+    BoardPic(W.pic, b, g.flip, 48, W.T, opt)
+    W.say.Value := txt, W.list.Choose(k + 1)
+}
+
+ReplayMistake() {
+    if (!GameOpen() || !IsObject(LastG) || !GameWin.judge.mark.Length)
+        return
+    n := LastG.moves.Length
+    Loop n {
+        i := Mod(GameWin.at + A_Index - 1, n) + 1
+        if (GameWin.judge.lost[i] > 10)
+            return ReplayTo(i)
+    }
+    GameWin.say.Value := "No mistakes in this one."
+}
+
 ; ---------------------------------------------------------------- updates
 ; Looks once at the start for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its script, and what's new,
 ; each on a line. It asks first, and only takes a script that arrived whole and that AutoHotkey can read.
@@ -2598,7 +2947,7 @@ UpdateCheck() {
             return
         new := {v: Trim(l[1]), sum: Trim(l[2]), what: l.Length > 2 ? SubStr(Trim(l[3]), 1, 300) : ""}
     }
-    if (Gm.running || Gm.loop || Bm.running) {                  ; not in the middle of a game
+    if (Gm.running || Gm.loop) {                                ; not in the middle of a game
         SetTimer UpdateCheck, -5000
         return
     }
@@ -2674,7 +3023,7 @@ UiSettings(*) {
     d := S.AddDropDownList("w300 Choose" ls, lvN), d.OnEvent("Change", (c, *) => UiSet("Skill", levels[c.Value]))
 
     UiSetLabel(S, T, "PLAY STYLE")
-    says := ["Normal (just the best move)", "Aggressive (goes for the king)", "Sacrifice (gives pieces away)", "Checks (checks whenever it can)", "Troll (silly opening, then tries)", "Rook army (every pawn a rook, then mate)"], st := 1
+    says := ["Normal (just the best move)", "Aggressive (goes for the king)", "Sacrifice (gives pieces away)", "Checks (checks whenever it can)", "Troll (silly opening, then tries)", "Rook army (every pawn a rook, then mate)", "Knight army (every pawn a knight, then mate)", "King walk (the king goes for a stroll)", "Pawn storm (pushes pawns whenever it can)"], st := 1
     for i, v in PlayStyles
         st := v = PlayStyle ? i : st
     d := S.AddDropDownList("w300 Choose" st, says), d.OnEvent("Change", (c, *) => UiSet("Style", PlayStyles[c.Value]))
@@ -2694,6 +3043,10 @@ UiSettings(*) {
     UiSetLabel(S, T, "LEARN FROM LOST GAMES")
     d := S.AddDropDownList("w300 Choose" (LearnOn ? 1 : 2), ["On (don't repeat moves that lost)", "Off"])
     d.OnEvent("Change", (c, *) => UiSet("Learn", c.Value = 1 ? 1 : 0))
+
+    UiSetLabel(S, T, "TRASH TALK AND SOUNDS")
+    d := S.AddDropDownList("w300 Choose" (4 - (Fun & 3)), ["Both", "Only sounds", "Only trash talk", "None"])
+    d.OnEvent("Change", (c, *) => UiSet("Fun", 4 - c.Value))
 
     UiSetLabel(S, T, "MOUSE SPEED")
     d := S.AddDropDownList("w300 Choose" (MouseSpeed + 1), ["Instant", "Fast", "Normal (easy to watch)", "Slow"])
@@ -2741,7 +3094,7 @@ UiSetLabel(S, T, txt) {
 }
 
 UiSet(key, val) {
-    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn
+    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun
     switch key {
         case "ThinkTime": ThinkTime := val
         case "ThinkMin": ThinkMin := val
@@ -2753,6 +3106,7 @@ UiSet(key, val) {
         case "Learn": LearnOn := val
         case "Hints": HintMode := val
         case "Extras": Extras := val
+        case "Fun": Fun := val
         case "Stream":
             StreamOn := val, PanelSeen()
             if (Gm.tip != "")
@@ -2781,159 +3135,6 @@ UiRebuild() {
     if Gm.HasProp("show")
         UiShow(Gm.show*)
 }
-UciToSan(board, m, legal := "") {
-    p := StrUpper(board[Sq(SubStr(m, 1, 2)) + 1]), to := SubStr(m, 3, 2), cap := board[Sq(to) + 1] != "."
-    if (p = "K" && Abs(Ord(m) - Ord(SubStr(m, 3, 1))) = 2)
-        return SubStr(m, 3, 1) = "g" ? "O-O" : "O-O-O"
-    if (p = "P")
-        return (SubStr(m, 1, 1) != SubStr(m, 3, 1) ? SubStr(m, 1, 1) "x" : "") to (StrLen(m) > 4 ? "=" StrUpper(SubStr(m, 5)) : "")
-    pre := ""
-    if IsObject(legal) && p != "K" {
-        same := [], f := SubStr(m, 1, 1), r := SubStr(m, 2, 1), fileClash := false, rankClash := false
-        for o in legal
-            if (o != m && SubStr(o, 3, 2) = to && StrUpper(board[Sq(SubStr(o, 1, 2)) + 1]) = p)
-                same.Push(o), fileClash := fileClash || SubStr(o, 1, 1) = f, rankClash := rankClash || SubStr(o, 2, 1) = r
-        if same.Length
-            pre := !fileClash ? f : !rankClash ? r : f r
-    }
-    return p pre (cap ? "x" : "") to
-}
-; ---------------------------------------------------------------- bot vs bot
-BotMatchOpen(*) {
-    global BmWin
-    if IsObject(BmWin) {
-        try {
-            BmWin.Show(BmShowOpt)
-            return
-        }
-    }
-    T := IsObject(Ui) ? Ui.T : Themes["Dark"]
-    B := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Bot vs Bot")
-    BmWin := B, B.T := T
-    B.BackColor := T.bg, B.MarginX := 22, B.MarginY := 18
-    B.SetFont("s15 Bold c" T.txt, "Segoe UI")
-    B.AddText("w300", Chr(0x2694) "  Bot vs Bot")
-    B.SetFont("s9 Norm c" T.dim, "Segoe UI")
-    B.AddText("w300 y+2", "Watch the engine play itself on the panel's board.")
-    lv := ["about 800 Elo", "about 1000 Elo", "about 1500 Elo", "about 2000 Elo", "Max (full strength)"]
-    UiSetLabel(B, T, Chr(0x2654) "  WHITE")
-    B.white := B.AddDropDownList("w300 Choose5", lv)
-    UiSetLabel(B, T, Chr(0x265A) "  BLACK")
-    B.black := B.AddDropDownList("w300 Choose3", lv)
-    UiSetLabel(B, T, "TIME PER MOVE")
-    B.speed := B.AddDropDownList("w300 Choose2", ["Fast (0.3 s)", "Normal (1 s)", "Slow (3 s)"])
-    B.SetFont("s10 Bold c" T.txt, "Segoe UI")
-    B.go := B.AddText("w300 h34 y+18 Center +0x200 Background1E7A52", Chr(0x25B6) "  START")
-    B.go.OnEvent("Click", BotMatchRun)
-    B.SetFont("s10 Norm c" T.txt, "Segoe UI")
-    B.msg := B.AddText("w300 h40 y+12", "")
-    B.OnEvent("Close", (*) => (Bm.running := false, 0))
-    B.Show("AutoSize " BmShowOpt)
-    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", B.Hwnd, "uint", 20, "int*", 1, "uint", 4)
-}
-
-BotMatchRun(*) {
-    global Eng
-    if Bm.running {
-        Bm.running := false
-        return
-    }
-    if Gm.running {
-        BmWin.msg.Value := "Stop the bot (F12) first."
-        return
-    }
-    if !IsObject(Eng) {
-        BmWin.msg.Value := "Starting the engine..."
-        Eng := MakeEngine()
-        if !IsObject(Eng) {
-            BmWin.msg.Value := "Stockfish not found or won't start - check the Stockfish folder."
-            return
-        }
-        UiInfo()
-    }
-    levels := [0, 2, 5, 12, 20]
-    Bm.skill := Map("w", levels[BmWin.white.Value], "b", levels[BmWin.black.Value])
-    Bm.name := Map("w", BmWin.white.Text, "b", BmWin.black.Text)
-    Bm.ms := [300, 1000, 3000][BmWin.speed.Value]
-    Bm.running := true, Bm.result := ""
-    BmWin.go.Value := Chr(0x25A0) "  STOP", BmWin.go.Opt("Background8A2433"), BmWin.go.Redraw()
-    BmWin.msg.Value := "Playing..."
-    SetTimer BotMatchLoop, -1
-}
-
-BotMatchLoop() {
-    Gm.board := StartBoard(), Gm.moves := [], Gm.first := "w", Gm.my := "w", Gm.flip := false
-    Gm.last := "", Gm.mine := "", Gm.theirs := ""
-    UiLabels("bots")
-    if IsObject(Ui) && !Ui.shown
-        UiToggle()
-    UiBoard(), UiMoves()
-    seen := Map(), half := 0, san := [], result := ""
-    try {
-        while Bm.running {
-            side := Mod(Gm.moves.Length, 2) ? "b" : "w", other := side = "w" ? "Black" : "White"
-            Eng.Position(Gm.moves)
-            if !Eng.Legal().Length {
-                result := KingInCheck(Gm.board, side) ? "Checkmate - " other " wins!" : "Stalemate - draw."
-                break
-            }
-            key := BoardFen(Gm.board) side
-            seen[key] := seen.Has(key) ? seen[key] + 1 : 1
-            left := ""
-            for p in Gm.board
-                if (p != "." && p != "k")
-                    left .= p
-            if (seen[key] >= 3)
-                result := "Draw by repetition."
-            else if (half >= 100)
-                result := "Draw - 50 moves without a capture or pawn move."
-            else if (left = "" || StrLen(left) = 1 && InStr("NnBb", left, true))
-                result := "Draw - not enough pieces to mate."
-            else if (Gm.moves.Length >= 400)
-                result := "Draw - the game is too long."
-            if (result != "")
-                break
-            UiStatus(Format("{} ({}) is thinking...", side = "w" ? "White" : "Black", Bm.name[side]))
-            best := Eng.Best(Bm.ms, Bm.skill[side])
-            if !Bm.running || best = ""
-                break
-            UiShow(Eng.score * (side = "w" ? 1 : -1), Eng.mate, Eng.depth
-                , Eng.pv.Length ? Eng.pv[1] : best, Eng.pv.Length >= 2 ? Eng.pv[2] : "")
-            Sleep Max(300, Bm.ms // 2)
-            p := Gm.board[Sq(SubStr(best, 1, 2)) + 1]
-            half := (p = "p" || Gm.board[Sq(SubStr(best, 3, 2)) + 1] != ".") ? 0 : half + 1
-            san.Push(UciToSan(Gm.board, best))
-            Gm.board := ApplyMove(Gm.board, best), Gm.moves.Push(best), Gm.last := best, Gm.mine := "", Gm.theirs := ""
-            UiBoard(), UiSanMoves(san)
-        }
-    } catch as e
-        result := "Stopped: " e.Message
-    Bm.running := false, Bm.result := result
-    if (result = "")
-        result := "Stopped."
-    UiStatus(result, InStr(result, "wins") ? Ui.T.acc : "")
-    BmWin.msg.Value := result
-    BmWin.go.Value := Chr(0x25B6) "  START", BmWin.go.Opt("Background1E7A52"), BmWin.go.Redraw()
-}
-
-UiSanMoves(san) {
-    if !IsObject(Ui)
-        return
-    s := ""
-    for i, m in san
-        s .= Mod(i, 2) ? (i > 1 ? "`r`n" : "") Format("{:-4}", (i + 1) // 2 ".") " " Format("{:-8}", m) : m
-    Ui.moves.Value := s
-    SendMessage 0x115, 7, 0, Ui.moves
-}
-
-UiLabels(mode) {
-    Gm.evalWho := mode = "bots" ? "WHITE" : "YOUR"
-    if !IsObject(Ui)
-        return
-    Ui.bestLbl.Value := Chr(0x25CF) (mode = "bots" ? " BEST MOVE" : " YOUR BEST")
-    Ui.theirLbl.Value := Chr(0x25CF) (mode = "bots" ? " REPLY" : " THEIR BEST")
-}
-
 KingInCheck(board, side) {
     k := 0
     for i, p in board
@@ -2975,7 +3176,7 @@ UiShow(s, mate, depth, mine, theirs) {
     }
     Ui.eval.SetFont("c" ((mate ? s > 0 : s > 30) ? Ui.col.acc : (mate ? s < 0 : s < -30) ? "FF6B6B" : Ui.col.txt))
     Ui.eval.Value := txt
-    Ui.evalLbl.Value := (Gm.HasProp("evalWho") ? Gm.evalWho : "YOUR") " EVAL" (depth ? "  " Chr(0xB7) "  D" depth : "")
+    Ui.evalLbl.Value := "YOUR EVAL" (depth ? "  " Chr(0xB7) "  D" depth : "")
     Ui.best.Value := mine = "" ? "-" : UiMoveText(mine)
     Ui.theirs.Value := theirs = "" ? "-" : UiMoveText(theirs)
     Ui.bar.Opt(Gm.my = "w" ? "cF2F2F2 Background2A2E38" : "c2A2E38 BackgroundF2F2F2")
