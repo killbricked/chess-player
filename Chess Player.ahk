@@ -23,7 +23,8 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "3.7"
+ChessVer := "4.1.2"
+PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -52,8 +53,8 @@ StreamOn := Number(IniRead(Ini, "Settings", "Stream", 1))     ; 1 = others can s
 HintMode := Number(IniRead(Ini, "Settings", "Hints", 2))     ; 1 = piece first, 2 = whole move, 3 = nothing until F8
 Extras := Number(IniRead(Ini, "Settings", "Extras", 3))      ; 1 = danger warning, 2 = move ratings, 3 = both, 0 = none
 MouseSpeed := Number(IniRead(Ini, "Settings", "MouseSpeed", 2))
-UiSet_Win := ""
-Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 = trash talk, 2 = sounds, 3 = both, 0 = none
+UiSize := IniRead(Ini, "Settings", "Size", "Normal")
+Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 or 3 = trash talk (2 was sounds, they are gone)
 LastG := "", GameWin := "", ProWin := "", GamesIni := A_ScriptDir "\Chess Games.ini"
 BigWin := Number(IniRead(Ini, "Settings", "BigWin", 1))     ; the big CHECKMATE on the screen
 BoardLook := IniRead(Ini, "Settings", "BoardLook", "Theme"), PieceLook := IniRead(Ini, "Settings", "PieceLook", "Classic")      ; how I draw the boards and pieces
@@ -76,7 +77,8 @@ Ui := ""
 OnExit(ChessExit)
 try ProfileStart()
 BoardAt := "https://script.google.com/macros/s/AKfycbwNJqc6yJz0B8BWfV-rHVwY4YUB3cmKEHdVaeNDZfYXv3AO7hE5GsNcF_hggCMleNaU/exec"      ; the live leaderboard
-Net := {key: IniRead(Ini, "Online", "Key", ""), state: IniRead(Ini, "Online", "State", ""), list: [], wait: [], queue: [], asked: Map(), open: true, owner: IniRead(Ini, "Online", "Owner", "0") = "1", req: "", win: "", bad: "", codes: false, heard: 0, looked: 0, pushed: 0, playing: false}
+Net := {key: IniRead(Ini, "Online", "Key", ""), state: IniRead(Ini, "Online", "State", ""), list: [], wait: [], queue: [], asked: Map(), open: true, owner: IniRead(Ini, "Online", "Owner", "0") = "1", req: "", win: "", bad: "", user: IniRead(Ini, "Online", "User", ""), id: "", feed: [], info: Map(), seen: Map(), inv: [], likes: "", view: "board", codes: false, heard: 0, looked: 0, pushed: 0, playing: false}
+PerWin := "", LogWin := "", EdWin := ""
 UiInit()
 SetTimer QueueWatch, 1000
 SetTimer ResumeRun, -200
@@ -92,7 +94,7 @@ F8:: NextHint()
 F9:: QueueMark()
 ^F12:: ExitApp()
 ^F11:: UiToggle()
-#HotIf GameOpen() && WinActive("ahk_id " GameWin.Hwnd)
+#HotIf GameOpen() && WinActive("ahk_id " Ui.Hwnd)
 Left:: ReplayTo(GameWin.at - 1)
 Right:: ReplayTo(GameWin.at + 1)
 Home:: ReplayTo(0)
@@ -103,18 +105,16 @@ ChessExit(*) {
     if IsObject(Eng)
         try Eng.Quit()
     if IsObject(Ui) {
-        try {
-            WinGetPos &ux, &uy, , , Ui.Hwnd
-            IniWrite ux, Ini, "Panel", "X"
-            IniWrite uy, Ini, "Panel", "Y"
-        }
+        try UiPlaceSave()
     }
 }
 
 ; ---------------------------------------------------------------- controls
 Say(msg) {
-    if IsObject(Ui) && Ui.shown
-        return UiStatus(msg)
+    if IsObject(Ui)
+        UiStatus(msg)
+    if PanelUp()
+        return
     if Brd.w
         ToolTip msg, Brd.x, Max(0, Brd.y - 32), 1
     else
@@ -167,6 +167,8 @@ ShowGrid() {
 
 ToggleRun() {
     global Eng
+    if FriendOn()
+        return
     if (Gm.running || Gm.loop) {
         Gm.running := false, Gm.quit := true
         Say("Stopped. F12 to start again.")
@@ -184,6 +186,7 @@ ToggleRun() {
         UiInfo()
     }
     Gm.running := true, Gm.quit := false
+    try UiClear()
     UiRun()
     SetTimer GameLoop, -1
 }
@@ -265,7 +268,7 @@ QueueMark() {
     if (QBtns.Length >= 5)
         return Say("That is 5 buttons already. Press SET BUTTONS to start over.")
     MouseGetPos &mx, &my, &win
-    if (IsObject(Ui) && win = Ui.Hwnd)
+    if (IsObject(Ui) && win = PanelHwnd())
         return QueueHelp()
     MouseMove mx, my > 200 ? my - 150 : my + 150, 0             ; a button looks different with the mouse on it
     Sleep 400
@@ -722,7 +725,7 @@ Resync() {
         }
     for p in board
         now += p != "."
-    if (now > was || now < was - 3)
+    if (now > was || PlayMode != "Manual" && now < was - 3)
         throw Error("this looks like a different game. F12 to start again.")
     StartFrom(board, Gm.flip)
     UiBoard(), UiMoves(), UiInfo()
@@ -840,12 +843,50 @@ TurnRound(raw, flip) => ToGrid(raw, flip)
 ; All 64 squares from the top left, or empty if something is covering the board.
 ; Loose: up to 3 squares it can't make out come back as "?" instead.
 ; All: never gives up, every square it can't make out comes back as "?".
+; Sites have more than one set of pieces, and white and black can each wear another one. A reading that failed
+; or fits badly means it may be another set: look which one fits best, then read again.
 ReadPieces(loose := false, all := false) {
+    static last := 0, good := 0, game := ""
+    raw := ReadSet(loose, all)
+    if (Gm.HasProp("marks") && game != ObjPtr(Gm.marks))         ; a new game: look again right away
+        game := ObjPtr(Gm.marks), last := good := 0
+    if (!all && raw != "" && Gm.fit >= 0.74)
+        good := A_TickCount
+    if (all || raw != "" && Gm.fit >= 0.74 || A_TickCount - last < 700 || A_TickCount - good < 12000)
+        return raw
+    was := [Gm.why, Gm.found, Gm.guess, Gm.hunch, Gm.fit], new := PickPieces(), last := A_TickCount
+    if new
+        return (last := 0, ReadSet(loose, all))
+    Gm.why := was[1], Gm.found := was[2], Gm.guess := was[3], Gm.hunch := was[4], Gm.fit := was[5]
+    return raw
+}
+
+; true = it changed to another set
+PickPieces() {
+    global PieceSet
+    old := PieceSet, best := [0, 0], pick := [old[1], old[2]]
+    Loop PieceSets().Length {
+        n := A_Index, PieceSet := [n, n], ReadSet(false, true)
+        for i, f in Gm.fits
+            if (f > best[i] + (old[i] = n ? -0.03 : 0.03))
+                best[i] := f, pick[i] := n
+    }
+    for i in [1, 2]
+        if (best[i] < 0.66)
+            pick[i] := old[i]
+    PieceSet := pick
+    if (pick[1] = old[1] && pick[2] = old[2])
+        return false
+    Note("Other pieces: white set " pick[1] ", black set " pick[2])
+    return true
+}
+
+ReadSet(loose := false, all := false) {
     static side := 24, kind := Buffer(577, 0)
     cap := Grab(Brd.x, Brd.y, Brd.w, Brd.h), shapes := PieceShapes()
     sw := Brd.w / 8, sh := Brd.h / 8, bits := cap.bits, k := kind.Ptr, out := "", kings := 0
     static seen := Buffer(577 * 4, 0)
-    hard := 0, Gm.why := "", ps := seen.Ptr, odd := 0, Gm.found := 0, Gm.guess := Map(), Gm.hunch := Map()
+    hard := 0, Gm.why := "", ps := seen.Ptr, odd := 0, Gm.found := 0, Gm.guess := Map(), Gm.hunch := Map(), Gm.fit := 0, Gm.fits := [0, 0], fitN := [0, 0]
     xs := []
     Loop side
         xs.Push(0.04 + 0.92 * (A_Index - 0.5) / side)
@@ -884,6 +925,8 @@ ReadPieces(loose := false, all := false) {
             else if (fit > run)
                 run := fit
         }
+        if (best > 0.38)
+            i := IsUpper(who) ? 1 : 2, Gm.fits[i] += best, fitN[i]++
         if (best >= 0.48 && best - run >= 0.08)                 ; partly covered, but nothing else comes close
             best := 1
         if (best < 0.6) {
@@ -920,6 +963,10 @@ ReadPieces(loose := false, all := false) {
         if (best >= 0.6)
             Gm.found++, kings += who == "K" ? 1 : who == "k" ? 100 : 0
     }
+    if (fitN[1] + fitN[2])
+        Gm.fit := (Gm.fits[1] + Gm.fits[2]) / (fitN[1] + fitN[2])
+    for i in [1, 2]
+        Gm.fits[i] := fitN[i] ? Gm.fits[i] / fitN[i] : 0
     if all
         return out
     known := 0
@@ -1086,24 +1133,56 @@ Note(msg) {
     }
 }
 
+; the shapes for the sets that white and black wear now
 PieceShapes() {
-    static out := ""
-    if !IsObject(out) {
-        out := Map()
-        out["R"] := ShapeDots("000000000000000000000000011880031880033C8003FF8001FF0000000000F00000FC0000FC0000FE0001FE0001FE0001FE0001FE0001FF8007FFE007FFE007FFE0000000000000")
-        out["N"] := ShapeDots("00000000000000400000600000F80001FE0001BF00033F8003FF8007F7800FE7800FC7801E0F800E0F80003F00007E0000FE0000FC0000FFC003FFE003FFF003FFF0000000000000")
-        out["B"] := ShapeDots("00000000000000300000300000100000200000620000C20001C30001C70003C70003C70003C70003FF0003FF0001FE0001FC0000F00001FF8007FFC007FFE007FFE0000000000000")
-        out["Q"] := ShapeDots("00000000000000C30001C70001C60000820000420038463838E63818E6300CFF2006FF6007FFC007FF8003FF0003FF0001FE0001F80001FF8007FFE007FFE007FFE0000000000000")
-        out["K"] := ShapeDots("000000000000001800007E00007E0000180000180007FBE01FFFF01FFFF81C3C781C3C381C3C381E3C700F3CE007FFC003FF8003FF0001FF8007FFE007FFE007FFE0000000000000")
-        out["P"] := ShapeDots("000000000000000000000000000000001800003C00007C00007C00007C00003800003C0000FC00000000002000003000007800007C0001FF0003FFC003FFC003FFC0000000000000")
-        out["r"] := ShapeDots("0000000000000000000000000118000118C001FFC001FFC001FF8000000000FF0000FF0000FF0000FF0001FF8001FF8001FF8001C38000000007FFE007FFE007FFE0000000000000")
-        out["n"] := ShapeDots("00000000000000400000A00000780000FE0001BF8001FF8003FFC003FFC007EFE01FCFE01E0FE0061FE0003FE0007FE000FFC000C1C000000003FFE003FFF003FFF0000000000000")
-        out["b"] := ShapeDots("00000000000000180000780000100000300000630000630000E70001E78001C78001C78001C78003FF8003FF8001FF8003FF0000820000000007FFE007FFE007FFE0000000000000")
-        out["q"] := ShapeDots("00000000000000410000E38001E78000C30008C6081CE6183CE73C1CE7780CFF7006FFE007FFE007FFC003FFC003FFC001FF8001FF8000000007FFC007FFE007FFE00FFFF0000000")
-        out["k"] := ShapeDots("000000000000001800003E00003E0000180000180007FFF00FFFF81FFFF81DBD3C3C3C3C1C3C381E3CF80F3CF007FFE003FFC001C38000000007FFE007FFE007FFE0000000000000")
-        out["p"] := ShapeDots("000000000000000000000000000000000800007C00007E00007E00007E00003C0000FD0000FF00001800003C00003C00003E00007F00007F8001FFC003FFC003FFC0000000000000")
+    static made := Map()
+    key := PieceSet[1] " " PieceSet[2]
+    if !made.Has(key) {
+        out := Map(), sets := PieceSets()
+        for p in StrSplit("RNBQKPrnbqkp")
+            out[p] := sets[PieceSet[IsUpper(p) ? 1 : 2]][p]
+        made[key] := out
     }
-    return out
+    return made[key]
+}
+
+PieceSets() {
+    static sets := ""
+    if IsObject(sets)
+        return sets
+    sets := []
+    for one in [
+        [["R", "000000000000000000000000011880031880033C8003FF8001FF0000000000F00000FC0000FC0000FE0001FE0001FE0001FE0001FE0001FF8007FFE007FFE007FFE0000000000000"],
+         ["N", "00000000000000400000600000F80001FE0001BF00033F8003FF8007F7800FE7800FC7801E0F800E0F80003F00007E0000FE0000FC0000FFC003FFE003FFF003FFF0000000000000"],
+         ["B", "00000000000000300000300000100000200000620000C20001C30001C70003C70003C70003C70003FF0003FF0001FE0001FC0000F00001FF8007FFC007FFE007FFE0000000000000"],
+         ["Q", "00000000000000C30001C70001C60000820000420038463838E63818E6300CFF2006FF6007FFC007FF8003FF0003FF0001FE0001F80001FF8007FFE007FFE007FFE0000000000000"],
+         ["K", "000000000000001800007E00007E0000180000180007FBE01FFFF01FFFF81C3C781C3C381C3C381E3C700F3CE007FFC003FF8003FF0001FF8007FFE007FFE007FFE0000000000000"],
+         ["P", "000000000000000000000000000000001800003C00007C00007C00007C00003800003C0000FC00000000002000003000007800007C0001FF0003FFC003FFC003FFC0000000000000"],
+         ["r", "0000000000000000000000000118000118C001FFC001FFC001FF8000000000FF0000FF0000FF0000FF0001FF8001FF8001FF8001C38000000007FFE007FFE007FFE0000000000000"],
+         ["n", "00000000000000400000A00000780000FE0001BF8001FF8003FFC003FFC007EFE01FCFE01E0FE0061FE0003FE0007FE000FFC000C1C000000003FFE003FFF003FFF0000000000000"],
+         ["b", "00000000000000180000780000100000300000630000630000E70001E78001C78001C78001C78003FF8003FF8001FF8003FF0000820000000007FFE007FFE007FFE0000000000000"],
+         ["q", "00000000000000410000E38001E78000C30008C6081CE6183CE73C1CE7780CFF7006FFE007FFE007FFC003FFC003FFC001FF8001FF8000000007FFC007FFE007FFE00FFFF0000000"],
+         ["k", "000000000000001800003E00003E0000180000180007FFF00FFFF81FFFF81DBD3C3C3C3C1C3C381E3CF80F3CF007FFE003FFC001C38000000007FFE007FFE007FFE0000000000000"],
+         ["p", "000000000000000000000000000000000800007C00007E00007E00007E00003C0000FD0000FF00001800003C00003C00003E00007F00007F8001FFC003FFC003FFC0000000000000"]],
+        [["R", "000000000000000000000000019CC0039CC001FFC001FF8001FF00000000007C00007E00007E0000FE0000FE0000FE0000FF0000FF0001FF0003FF8007FFC007FFC0000000000000"],
+         ["N", "00000000000000000000100000180000FC00007F0000FF8001FFC001DFE003FFE007FFF007FDF00FF9F007C3F00707F0000FF0001FE0003FE0007FC000FFC001FF80000000000000"],
+         ["B", "000000000000000000001800001800001800003E00007C0000F80000F80001F00001F10001FB0001FF0001FF0001FE0000FE0000FC0000000000FE0003FF0003FF00000000000000"],
+         ["Q", "00000000000000000000E38000C30000C3001841181C43181863180C670006672007776007FFE003FFC003FFC003FFC0007E0000000001FF8001FF8001FF8001FF00000000000000"],
+         ["K", "000000000000000800000800007F0000080000080000080000000003FF8007FFC007FFC007FF8007FF8003FF8003FF8001FF0001FF0000FE0001FF8003FFC003FFC0000000000000"],
+         ["P", "000000000000000000000000000000000000001C00003E00007E00007E00007C00003800003E0000FF00001000001000003800003C00007E0001FF0003FF8003FFC0000000000000"],
+         ["r", "000000000000000000000000029CC001DEC003FFC001FF8001FF00000000007C00007E00007E00007E0000FE0000FE0000FF0000C30000FF8003FF8003FFC007FFC0000000000000"],
+         ["n", "000000000000000000001000001800007C00007E0000FF8000CFC001DFE003FFE003FFF007FDF00FF1F00781F00703F00007F0000FE0001FE0007FC000FFC000FF80000000000000"],
+         ["b", "000000000000000000000800001800000C00001E00003C0000780000F80000F00001F00001F90001FF0001FF0001FE0000FE00007800000000007E0001FF0003FF80000000000000"],
+         ["q", "00000000000000420000E38000C3000000000C41181C611808630804630006772007776003FFE003FFC003FFC003FFC000000001000001FF8001FF8000FF8001FF00000000000000"],
+         ["k", "000000000000000800000800007F0000080000080000000000410001FF8007FFC007FFC007FF8003FF8003FF8003FF8001FF0001FF0000000000FF8003FFC003FFC0000000000000"],
+         ["p", "000000000000000000000000000000000000001E00003E00007E00007E00007C00003000003F00007F00000000001800001800003E00007E0000FF0001FF8003FFC0000000000000"]]
+    ] {
+        out := Map()
+        for x in one
+            out[x[1]] := ShapeDots(x[2])
+        sets.Push(out)
+    }
+    return sets
 }
 
 ShapeDots(hex) {
@@ -1877,6 +1956,8 @@ StartHint(m) {
 }
 
 NextHint() {
+    if FriendOn()
+        return
     if (Gm.tip = "")
         return Say(PlayMode = "Manual" ? "Hints work when it's your turn." : "Hints are for manual mode (F10).")
     if (Gm.step < 2)
@@ -2546,111 +2627,442 @@ class Capture {
 }
 
 ; ---------------------------------------------------------------- the control panel
+; ---------------------------------------------------------------- the window
+; Everything is written down for a 1100 x 720 window and grows with the screen. The menu is on the left. Every page is a
+; window of its own inside the big one, so a page can be made anew without touching the rest.
+class ZGui extends Gui {
+    __New(opt, title, z) {
+        super.__New(opt, title), this.z := z
+    }
+    SetFont(o := "", f?) => super.SetFont(ZOpt(o, this.z * 96 / A_ScreenDPI, true), f?)
+    AddText(o := "", t?) => super.AddText(ZOpt(o, this.z), t?)
+    AddEdit(o := "", t?) => super.AddEdit(ZOpt(o, this.z), t?)
+    AddPicture(o := "", t?) => super.AddPicture(ZOpt(o, this.z), t?)
+    AddProgress(o := "", t?) => super.AddProgress(ZOpt(o, this.z), t?)
+    AddButton(o := "", t?) => super.AddButton(ZOpt(o, this.z), t?)
+    AddListBox(o := "", t?) => super.AddListBox(ZOpt(o, this.z), t?)
+    AddListView(o := "", t?) => super.AddListView(ZOpt(o, this.z), t?)
+    AddDropDownList(o := "", t?) => super.AddDropDownList(ZOpt(o, this.z), t?)
+}
+
+; The places and sizes in these options, z times as big. For a font only its size.
+ZOpt(o, z, font := false) {
+    out := ""
+    for p in StrSplit(o, " ") {
+        if font
+            p := RegExMatch(p, "^s([\d.]+)$", &m) ? "s" Max(6, Floor(m[1] * z + 0.35)) : p
+        else if RegExMatch(p, "^([xywh])(\d+(\.\d+)?)$", &m)
+            p := m[1] Round(m[2] * z)
+        out .= (out = "" ? "" : " ") p
+    }
+    return out
+}
+
+; As big as fits nicely on the smallest screen, so it can be put on any of them.
+UiZoom() {
+    fit := 9
+    Loop MonitorGetCount()
+        MonitorGetWorkArea(A_Index, &l, &t, &r, &b), fit := Min(fit, (r - l) * 0.75 / 1100, (b - t - 40) * 0.95 / 720)
+    fit := Max(0.7, Min(1.5, fit))
+    return UiSize = "Small" ? Max(0.65, fit * 0.8) : UiSize = "Big" ? Min(1.7, fit * 1.12) : fit
+}
+
 UiInit() {
     global Ui
-    T := Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Dark"]
-    W := 340, M := 16
-    Ui := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player")
-    Ui.BackColor := T.bg, Ui.MarginX := 0, Ui.MarginY := 0
-    Ui.btn := Map(), Ui.shown := false, Ui.T := T, Ui.col := T
+    T := Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Dark"], z := UiZoom()
+    Ui := ZGui("-DPIScale -MaximizeBox +MinimizeBox", "Chess Player", z)
+    Ui.BackColor := T.bg, Ui.btn := Map(), Ui.shown := false, Ui.T := T, Ui.col := T, Ui.nav := Map(), Ui.cur := "", Ui.page := "", Ui.mini := "", Ui.small := false, Ui.auto_ := false
+    Ui.OnEvent("Close", (*) => ExitApp())
 
-    Ui.AddText(Format("x0 y0 w{} h48 Background{}", W, T.card))
-    Ui.SetFont("s15 c" T.acc, T.iconFont)
-    Ui.AddText(Format("x{} y8 w32 h32 +0x200 BackgroundTrans", M), T.icon)
-    Ui.SetFont("s" T.tsize " Bold c" T.txt, "Segoe UI")
-    Ui.AddText(Format("x{} y12 w146 h24 +0x200 BackgroundTrans", M + 34), T.title)
-    Ui.SetFont("s13 Norm c" T.txt, "Segoe UI Symbol")
-    UiButton(W - 110, 10, 28, 28, Chr(0x2699), (*) => UiSettings(), T.card, T.btnH)
-    Ui.SetFont("s11")
-    UiButton(W - 76, 10, 28, 28, Chr(0x2013), (*) => UiToggle(), T.card, T.btnH)
-    Ui.SetFont("s10")
-    UiButton(W - 42, 10, 28, 28, Chr(0x2715), (*) => ExitApp(), T.card, "8A2433")
-    Ui.AddText(Format("x0 y48 w{} h2 Background{}", W, T.acc))
+    ; the menu
+    Ui.AddText("x0 y0 w210 h720 Background" T.card), Ui.AddText("x210 y0 w1 h720 Background" T.line)
+    Ui.SetFont("s24 c" T.acc, T.iconFont), Ui.AddText("x20 y18 w44 h46 +0x200 BackgroundTrans", T.icon)
+    Ui.SetFont("s13 Bold c" T.txt, "Segoe UI"), Ui.AddText("x66 y20 w140 h24 BackgroundTrans", T.title)
+    Ui.SetFont("s8 Norm c" T.dim), Ui.AddText("x67 y44 w130 h16 BackgroundTrans", "version " ChessVer)
+    for i, b in [["home", 0x2302, "Home"], ["style", 0x265E, "Play style"], ["gameplay", 0x2699, "Gameplay"], ["theme", 0x25D0, "Theme"], ["profile", 0x265A, "Profile"], ["games", 0x25B7, "Games"], ["awards", 0x2606, "Achievements"], ["other", 0x2261, "Other"]] {
+        Ui.SetFont("s12 Bold c" T.dim, "Segoe UI Symbol")
+        c := UiBtn(Ui, 10, 80 + (i - 1) * 50, 190, 44, "    " Chr(b[2]) "    " b[3], NavGo.Bind(b[1]), T.card, T.btnH), c.Opt("-Center"), Ui.nav[b[1]] := c
+    }
+    Ui.AddText("x20 y592 w170 h1 Background" T.line), Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
+    Ui.lvl := UiBtn(Ui, 10, 602, 190, 40, "", NavGo.Bind("profile"), T.card, T.btnH), Ui.lvl.Opt("-Center -0x200")
+    Ui.lvlBar := Ui.AddProgress(Format("x20 y646 w170 h5 Range0-1000 c{} Background{}", T.acc, T.line), 0)
+    Ui.SetFont("s9 Bold c" T.txt), UiBtn(Ui, 20, 668, 170, 34, "SMALL WINDOW", (*) => UiSmall(true), T.btn, T.btnH)
 
-    Ui.SetFont("s10 Norm c" T.txt, "Segoe UI")
-    Ui.status := Ui.AddText(Format("x{} y62 w{} h40", M, W - 2 * M), "")
+    HomeMake(T), MiniMake(T)
+    UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), LevelShow(), PageShow(Ui.home)
+    UiStatus(Brd.w ? "Ready. Press " T.go " when a bot game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
+    OnMessage(0x201, UiDrag), OnMessage(0x200, UiHover), OnMessage(0x3, PanelMoved)
 
-    Ui.SetFont("s8 Bold c" T.dim, "Segoe UI")
-    Ui.evalLbl := Ui.AddText(Format("x{} y108 w112 h16", M), "WIN CHANCE")
-    Ui.SetFont("s8 Bold c4DF0A0")
-    Ui.bestLbl := Ui.AddText(Format("x{} y108 w96 h16", M + 116), Chr(0x25CF) " YOUR BEST")
-    Ui.SetFont("s8 Bold cFF6B6B")
-    Ui.theirLbl := Ui.AddText(Format("x{} y108 w96 h16", M + 214), Chr(0x25CF) " THEIR BEST")
-    Ui.SetFont("s20 Bold c" T.txt, "Consolas")
-    Ui.eval := Ui.AddText(Format("x{} y124 w112 h36", M), "50%")
-    Ui.SetFont("s13 Bold c4DF0A0", "Consolas")
-    Ui.best := Ui.AddText(Format("x{} y131 w96 h28", M + 116), "-")
-    Ui.SetFont("s13 Bold cFF6B6B", "Consolas")
-    Ui.theirs := Ui.AddText(Format("x{} y131 w96 h28", M + 214), "-")
-    Ui.bar := Ui.AddProgress(Format("x{} y166 w{} h8 Range0-1000 cF2F2F2 Background2A2E38", M, W - 2 * M), 500)
+    Ui.Show(Format("Hide w{} h{}", Round(1100 * z), Round(720 * z))), WinGetPos(, , &ww, &wh, Ui.Hwnd)
+    px := IniRead(Ini, "Panel", "BigX", ""), py := IniRead(Ini, "Panel", "BigY", "")
+    if !(IsInteger(px) && IsInteger(py) && OnScreen(px, py, ww)) {
+        MonitorGetWorkArea(MonitorGetPrimary(), &l, &t_, &r, &b_), px := l + (r - l - ww) // 2, py := t_ + Max(0, (b_ - t_ - wh) // 2)
+        if Covers(px, py, ww, wh) && IsObject(at := SpotFor(ww, wh))
+            px := at[1], py := at[2]
+    }
+    DarkBar(Ui), Ui.Show(Format("x{} y{}{}", px, py, IniRead(Ini, "Resume", "At", "") != "" ? " NoActivate" : "")), Ui.shown := true
+    if Ui.HasProp("home")
+        PanelSeen(), SetTimer(PanelSeen, 500)
+}
 
-    S := 36, bx := (W - 8 * S) // 2, by := 186
-    Ui.AddText(Format("x{} y{} w{} h{} Background{}", bx - 3, by - 3, 8 * S + 6, 8 * S + 6, T.line))
-    Ui.boardPic := Ui.AddPicture(Format("x{} y{} w{} h{}", bx, by, 8 * S, 8 * S))
+UiBtn(W, x, y, wide, h, label, fn, col, hover) {
+    b := W.AddText(Format("x{} y{} w{} h{} Center +0x200 Background{}", x, y, wide, h, col), label), b.OnEvent("Click", fn)
+    Ui.btn[b.Hwnd] := {ctl: b, col: col, hover: hover, win: W}
+    return b
+}
+UiLit(c, on) {
+    b := Ui.btn[c.Hwnd], b.col := on ? "1E7A52" : Ui.T.btn, b.hover := on ? "26996A" : Ui.T.btnH
+    c.SetFont("c" (on ? "FFFFFF" : Ui.T.txt)), c.Opt("Background" b.col), c.Redraw()
+}
 
-    y := by + 8 * S + 12
-    Ui.SetFont("s9 Norm c" T.dim, "Segoe UI")
-    Ui.info := Ui.AddText(Format("x{} y{} w{} h18", M, y, W - 2 * M), "Engine starts with the first game")
-    Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
-    Ui.count := Ui.AddText(Format("x{} y{} w{} h18", M, y + 19, W - 2 * M), ""), y += 20
-    Ui.SetFont("s10 Norm c" T.txt, "Consolas")
-    Ui.moves := Ui.AddEdit(Format("x{} y{} w{} h86 ReadOnly -E0x200 -VScroll Background{}", M, y + 22, W - 2 * M, T.card), "")
+; ---------------------------------------------------------------- pages
+PageStart(name, w, h) {
+    z := Ui.z * Min(880 / w, 720 / h, 1.4)
+    g := ZGui("-Caption -DPIScale +Parent" Ui.Hwnd, "Chess Player - " name, z), g.BackColor := Ui.T.bg, g.name := name, g.bw := w, g.bh := h
+    return g
+}
+PageShow(W) {
+    old := Ui.cur, Ui.cur := W, Ui.page := W.name, z := Ui.z, k := Map("person", "profile", "login", "profile", "edit", "profile")
+    ww := Round(W.bw * W.z), hh := Round(W.bh * W.z), top := k.Has(W.name) ? k[W.name] : W.name
+    W.Show(Format("x{} y{} w{} h{} NoActivate", Round(212 * z + (888 * z - ww) / 2), Round((720 * z - hh) / 2), ww, hh))
+    if (IsObject(old) && old != W) {
+        if (old = Ui.home)
+            old.Hide()
+        else {
+            gone := []
+            for hwnd, b in Ui.btn
+                if (b.win = old)
+                    gone.Push(hwnd)
+            for hwnd in gone
+                Ui.btn.Delete(hwnd)
+            try old.Destroy()
+        }
+    }
+    for name, c in Ui.nav {
+        b := Ui.btn[c.Hwnd], on := name = top, b.col := on ? Ui.T.btn : Ui.T.card
+        c.SetFont("c" (on ? Ui.T.acc : Ui.T.dim)), c.Opt("Background" b.col), c.Redraw()
+    }
+}
+NavGo(name, *) {
+    if !IsObject(Ui)
+        return
+    switch name {
+        case "home": PageShow(Ui.home)
+        case "style": StylePage()
+        case "gameplay": GameplayPage()
+        case "theme": ThemePage()
+        case "profile": ProfileOpen()
+        case "games": GamesMine()
+        case "awards": AwardsOpen()
+        case "other": OtherPage()
+    }
+}
+; Made anew, if that's the page that's open.
+PageAgain(name) {
+    if (IsObject(Ui) && Ui.page = name)
+        SetTimer(NavGo.Bind(name), -10)
+}
 
-    y += 114
-    Ui.SetFont("s10 Bold c4DF0A0", "Segoe UI")
-    Ui.wins := UiButton(M, y, 54, 24, "", (*) => AddResult("Wins"), T.card, T.btnH)
-    Ui.SetFont("cFF6B6B")
-    Ui.losses := UiButton(M + 58, y, 54, 24, "", (*) => AddResult("Losses"), T.card, T.btnH)
-    Ui.SetFont("c" T.txt)
-    Ui.draws := UiButton(M + 116, y, 54, 24, "", (*) => AddResult("Draws"), T.card, T.btnH)
+HomeMake(T) {
+    W := Ui.home := PageStart("home", 880, 720), Ui.hot := Map()
+    W.SetFont("s13 Norm c" T.txt, "Segoe UI"), Ui.status := W.AddText("x24 y20 w832 h52", "")
+    W.AddText("x21 y81 w518 h518 Background" T.line), Ui.boardPic := W.AddPicture("x24 y84 w512 h512")
+
+    W.SetFont("s9 Bold c" T.dim), Ui.evalLbl := W.AddText("x564 y84 w292 h18", "WIN CHANCE")
+    W.SetFont("s32 Bold c" T.txt), Ui.eval := W.AddText("x562 y100 w294 h56", "50%")
+    Ui.bar := W.AddProgress("x564 y160 w292 h12 Range0-1000 cF2F2F2 Background2A2E38", 500)
+    W.SetFont("s9 Bold c4DF0A0"), W.AddText("x564 y190 w140 h18", Chr(0x25CF) " YOUR BEST")
+    W.SetFont("s9 Bold cFF6B6B"), W.AddText("x714 y190 w140 h18", Chr(0x25CF) " THEIR BEST")
+    W.SetFont("s16 Bold c4DF0A0", "Consolas"), Ui.best := W.AddText("x564 y210 w146 h32", "-")
+    W.SetFont("s16 Bold cFF6B6B"), Ui.theirs := W.AddText("x714 y210 w146 h32", "-")
+
+    W.SetFont("s9 Bold c" T.dim, "Segoe UI"), W.AddText("x564 y256 w292 h18", "MOVES")
+    W.SetFont("s12 Norm c" T.txt, "Consolas"), Ui.moves := W.AddEdit("x564 y276 w292 h194 ReadOnly -E0x200 -VScroll Background" T.card, "")
+    W.SetFont("s12 Bold c4DF0A0", "Segoe UI"), Ui.wins := UiBtn(W, 564, 486, 92, 40, "", (*) => AddResult("Wins"), T.card, T.btnH)
+    W.SetFont("cFF6B6B"), Ui.losses := UiBtn(W, 664, 486, 92, 40, "", (*) => AddResult("Losses"), T.card, T.btnH)
+    W.SetFont("c" T.txt), Ui.draws := UiBtn(W, 764, 486, 92, 40, "", (*) => AddResult("Draws"), T.card, T.btnH)
     for c, which in Map(Ui.wins, "Wins", Ui.losses, "Losses", Ui.draws, "Draws")
         c.OnEvent("ContextMenu", TakeOne.Bind(which))
     TakeOne(which, *) => AddResult(which, -1)
-    Ui.SetFont("s9 Norm c" T.dim)
-    Ui.streak := Ui.AddText(Format("x{} y{} w{} h24 Right +0x200", M + 174, y, W - 2 * M - 174), "")
+    W.SetFont("s10 Norm c" T.dim), Ui.streak := W.AddText("x564 y534 w292 h20", "")
+    W.SetFont("s10 Bold c" T.txt), Ui.count := W.AddText("x564 y556 w292 h20", "")
+    W.SetFont("s10 Norm c" T.dim), Ui.info := W.AddText("x564 y578 w292 h20 +0x80", "Engine starts with the first game")
 
-    y += 30
-    Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
-    Ui.lvl := UiButton(M, y, W - 2 * M, 22, "", ProfileOpen, T.card, T.btnH), Ui.lvl.Opt("-Center"), Ui.lvlBar := Ui.AddProgress(Format("x{} y{} w{} h4 Range0-1000 c{} Background{}", M, y + 22, W - 2 * M, T.acc, T.line), 0)
+    W.SetFont("s17 Bold cFFFFFF"), Ui.run := UiBtn(W, 564, 616, 292, 84, "", (*) => ToggleRun(), "1E7A52", "26996A")
+    W.SetFont("s10 Bold c" T.txt)
+    UiBtn(W, 24, 616, 122, 38, "MARK BOARD", (*) => UiMarkHelp(), T.btn, T.btnH), UiBtn(W, 154, 616, 122, 38, "HINT", (*) => NextHint(), T.btn, T.btnH)
+    Ui.auto := UiBtn(W, 284, 616, 122, 38, "AUTOMATIC", (*) => SetMode("Auto"), T.btn, T.btnH), Ui.manual := UiBtn(W, 414, 616, 122, 38, "MANUAL", (*) => SetMode("Manual"), T.btn, T.btnH)
+    Ui.queue := UiBtn(W, 24, 662, 252, 38, "", (*) => QueueToggle(), T.btn, T.btnH), UiBtn(W, 284, 662, 252, 38, "CLEAR QUEUE BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
+}
 
-    y += 34
-    Ui.SetFont("s10 Bold c" T.txt, "Segoe UI")
-    UiButton(M, y, 92, 38, "MARK", (*) => UiMarkHelp(), T.btn, T.btnH)
-    UiButton(M + 98, y, 100, 38, "HINT", (*) => NextHint(), T.btn, T.btnH)
-    Ui.run := UiButton(W - M - 104, y, 104, 38, "", (*) => ToggleRun(), "1E7A52", "26996A")
+; A setting: what it is and what it does on the left, its choices on the right.
+RowMake(W, y, name, says, h := 66) {
+    T := Ui.T
+    W.AddText(Format("x24 y{} w832 h{} Background{}", y, h, T.card))
+    W.SetFont("s12 Bold c" T.txt, "Segoe UI"), W.AddText(Format("x42 y{} w290 h24 BackgroundTrans", y + h / 2 - 23), name)
+    W.SetFont("s9 Norm c" T.dim), W.AddText(Format("x42 y{} w300 h18 BackgroundTrans", y + h / 2 + 3), says)
+}
+Chips(W, x, y, wide, h, items, now, fn) {
+    all := [], w1 := (wide - 8 * (items.Length - 1)) / items.Length, W.SetFont("s10 Bold c" Ui.T.txt, "Segoe UI")
+    for i, txt in items
+        all.Push(UiBtn(W, Round(x + (i - 1) * (w1 + 8)), y, Round(w1), h, txt, Pick_.Bind(i), Ui.T.btn, Ui.T.btnH))
+    Pick_(i, *) {
+        Light_(i), fn(i)
+    }
+    Light_(k) {
+        for i, c in all
+            UiLit(c, i = k)
+    }
+    Light_(now)
+    return all
+}
+PageHead(W, txt, says) {
+    W.SetFont("s20 Bold c" Ui.T.txt, "Segoe UI"), W.AddText("x24 y14 w600 h38", txt)
+    W.SetFont("s10 Norm c" Ui.T.dim), W.AddText("x25 y52 w830 h20", says)
+}
 
-    y += 46
-    Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
-    Ui.auto := UiButton(M, y, 151, 32, "AUTOMATIC", (*) => SetMode("Auto"), T.btn, T.btnH)
-    Ui.manual := UiButton(M + 157, y, 151, 32, "MANUAL", (*) => SetMode("Manual"), T.btn, T.btnH)
+; ---------------------------------------------------------------- page: play style
+StylePage() {
+    static look := Map("Normal", [0x265A, "Just the best move"], "Aggressive", [0x2694, "Checks, attacks and sacrifices"], "Troll", [0x265F, "Silly on purpose, still wins"], "Armies", [0x265C, "Turns every pawn into one piece"], "Special", [0x2605, "The weird and fun ones"])
+    static more := Map("Mix", "A bit of everything", "Attack", "Goes for the king", "Checks", "Checks whenever it can", "Sacrifice", "Gives pieces away for the attack", "Pawn storm", "Pushes all its pawns at the king", "Silly opening", "Opens silly, then plays for real", "King walk", "The king goes for a stroll", "Copycat", "Copies the bot's moves"
+        , "Humiliation", "Takes every piece, then mates", "Rook army", "Every pawn becomes a rook, then mate", "Knight army", "Every pawn becomes a knight, then mate", "Queen army", "Every pawn becomes a queen, then mate", "Bishop army", "Every pawn becomes a bishop, then mate", "Speedrun", "Mates as fast as it can", "Pacifist", "Takes as little as it can", "Random", "Another one every game")
+    W := PageStart("style", 880, 720), T := Ui.T, PageHead(W, "Play style", "How it plays against bots. A change counts from the next move.")
+    for i, name in PlayStyles
+        Card_(24 + (i - 1) * 168, 88, 160, 170, look[name][1], name, look[name][2], name = PlayStyle, StylePick_.Bind(name), true)
+    if StyleKinds.Has(PlayStyle) {
+        W.SetFont("s10 Bold c" T.dim), W.AddText("x25 y280 w600 h20", "WHAT KIND OF " StrUpper(PlayStyle))
+        for i, k in StyleKinds[PlayStyle] {
+            won := StyleCount(k, "Wins")
+            Card_(24 + Mod(i - 1, 2) * 420, 308 + (i - 1) // 2 * 104, 412, 96, 0, k, more[k] (won ? "  " Chr(0xB7) "  " won " won" : ""), k = KindNow[PlayStyle], KindPick_.Bind(i), false)
+        }
+    } else
+        W.SetFont("s11 Norm c" T.dim), W.AddText("x25 y284 w820 h60", "Normal has no kinds: it plays the strongest move every time. Pick another style above to see what it can do.")
+    Card_(x, y, wide, h, icon, name, says, on, fn, tall) {
+        p := W.AddPicture(Format("x{} y{} w{} h{}", x, y, wide, h)), bg := GBegin(wide, h, W.z), gr := bg[2]
+        GFill(gr, Argb(T.bg), 0, 0, wide, h), GRound(gr, Argb(on ? "1E7A52" : T.card), 1, 1, wide - 2, h - 2, 12)
+        ink := on ? 0xFFFFFFFF : Argb(T.txt), soft := on ? 0xFFD5F5E6 : Argb(T.dim)
+        if tall
+            GText(gr, Chr(icon), 0, 14, wide, 70, on ? 0xFFFFFFFF : Argb(T.acc), 50, "Segoe UI Symbol"), GText(gr, name, 0, 88, wide, 26, ink, 18), GText(gr, says, 10, 114, wide - 20, 44, soft, 12)
+        else
+            GText(gr, name, 20, 18, wide - 70, 28, ink, 19, , 0, 1), GText(gr, says, 20, 50, wide - 36, 24, soft, 13, , 0, 1)
+        if (on && !tall)
+            GText(gr, Chr(0x2714), wide - 50, 0, 40, h, 0xFFFFFFFF, 22, "Segoe UI Symbol")
+        GEnd(p, bg), p.OnEvent("Click", fn)
+    }
+    StylePick_(name, *) => (UiSet("Style", name), PageAgain("style"))
+    KindPick_(i, *) => (UiSet("Kind", i), PageAgain("style"))
+    PageShow(W)
+}
 
-    y += 38
-    Ui.queue := UiButton(M, y, 194, 32, "", (*) => QueueToggle(), T.btn, T.btnH)
-    UiButton(M + 200, y, 108, 32, "SET BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
+; ---------------------------------------------------------------- page: gameplay
+GameplayPage() {
+    static levels := [0, 2, 5, 12, 20], steps := [100, 200, 300, 500, 700, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000, 15000, 20000, 30000, 45000, 60000]
+    W := PageStart("gameplay", 880, 720), T := Ui.T, PageHead(W, "Gameplay", "How strong it is, how fast it goes, and how it helps you."), ls := 5, X := 356, WW := 484
+    for i, v in levels
+        ls := Abs(SkillLevel - v) < Abs(SkillLevel - levels[ls]) ? i : ls
+    RowMake(W, 84, "Strength", "About this Elo. Max never goes easy."), Chips(W, X, 99, WW, 36, ["800", "1000", "1500", "2000", "Max"], ls, (i) => UiSet("Skill", levels[i]))
 
-    y += 38
-    UiButton(M, y, 151, 32, "GAMES", LastOpen, T.btn, T.btnH)
-    UiButton(M + 157, y, 151, 32, "STATS AND FRIENDS", ProfileOpen, T.btn, T.btnH)
+    RowMake(W, 158, "Think time", "Every move takes something in between."), says := []
+    for i, key in ["ThinkMin", "ThinkMax"] {
+        at := X + (i - 1) * 256, W.SetFont("s15 Bold c" T.txt, "Segoe UI")
+        UiBtn(W, at, 173, 44, 36, Chr(0x2212), Step_.Bind(key, -1), T.btn, T.btnH), UiBtn(W, at + 184, 173, 44, 36, "+", Step_.Bind(key, 1), T.btn, T.btnH)
+        W.SetFont("s11 Bold c" T.txt), says.Push(W.AddText(Format("x{} y173 w140 h36 Center +0x200 Background{}", at + 44, T.line), ""))
+    }
+    W.SetFont("s10 Norm c" T.dim), W.AddText(Format("x{} y173 w28 h36 Center +0x200 BackgroundTrans", X + 228), "to"), Times_()
 
-    y += 44
-    Ui.AddText(Format("x0 y{} w{} h1 Background{}", y, W, T.line))
-    Ui.SetFont("s8 Norm c" T.dim, "Segoe UI")
-    Ui.AddText(Format("x{} y{} w{} h32 Center", M, y + 8, W - 2 * M), "F11 mark  " Chr(0xB7) "  F12 start/stop  " Chr(0xB7) "  F10 auto/manual`nF8 hint  " Chr(0xB7) "  F9 queue button  " Chr(0xB7) "  Ctrl+F11 hide  " Chr(0xB7) "  Ctrl+F12 quit")
-    H := y + 48
+    RowMake(W, 232, "Who moves", "F10 swaps this while you play."), Chips(W, X, 247, WW, 36, ["It plays for me", "I play, it helps"], PlayMode = "Manual" ? 2 : 1, (i) => SetMode(i = 2 ? "Manual" : "Auto"))
+    RowMake(W, 306, "Help when you play", "F8 shows more of a hint."), Chips(W, X, 321, WW, 36, ["Everything", "Only moves", "Small hint", "Wait for F8"], HintMode = 2 ? (Extras & 3 ? 1 : 2) : HintMode = 1 ? 3 : 4, (i) => (UiSet("Hints", [2, 2, 1, 3][i]), UiSet("Extras", [3, 0, 3, 3][i])))
+    RowMake(W, 380, "Mouse speed", "How fast it moves to a piece."), Chips(W, X, 395, WW, 36, ["Instant", "Fast", "Normal", "Slow"], MouseSpeed + 1, (i) => UiSet("MouseSpeed", i - 1))
+    RowMake(W, 454, "Move pieces by", "Pick what works on your site."), Chips(W, X, 469, WW, 36, ["Clicking", "Dragging"], DragMoves ? 2 : 1, (i) => UiSet("Drag", i = 2))
+    RowMake(W, 528, "Learn from losses", "Won't lose the same way twice."), Chips(W, X, 543, WW, 36, ["On", "Off"], LearnOn ? 1 : 2, (i) => UiSet("Learn", i = 1 ? 1 : 0))
+    n := QBtns.Length, RowMake(W, 602, "Auto queue", n ? n " button" (n = 1 ? "" : "s") " saved. F9 adds one." : "Hover the Rematch button, press F9.")
+    Chips(W, X, 617, 314, 36, ["On", "Off"], QueueOn ? 1 : 2, (i) => (i = 1) != !!QueueOn ? QueueToggle() : 0)
+    W.SetFont("s10 Bold c" T.txt), UiBtn(W, X + 322, 617, 162, 36, "CLEAR BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
+    W.SetFont("s9 Norm c" T.dim), W.AddText("x25 y680 w830 h20", "Only for games against bots.")
+    Times_() {
+        says[1].Value := Format("{:g} sec", ThinkMin / 1000), says[2].Value := Format("{:g} sec", ThinkMax / 1000)
+    }
+    Step_(key, by, *) {
+        now := key = "ThinkMin" ? ThinkMin : ThinkMax, new := now
+        for v in steps
+            if (by > 0 ? v > now && new = now : v < now)
+                new := v
+        UiSet(key, new)
+        if (ThinkMin > ThinkMax)
+            UiSet(key = "ThinkMin" ? "ThinkMax" : "ThinkMin", new)
+        Times_()
+    }
+    PageShow(W)
+}
 
-    UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), LevelShow()
-    UiStatus("Ready. Mark the board with F11, then press " T.go ".")
-    OnMessage(0x201, UiDrag)
-    OnMessage(0x200, UiHover)
-    px := IniRead(Ini, "Panel", "X", ""), py := IniRead(Ini, "Panel", "Y", "")
-    if (px = "")
-        px := A_ScreenWidth - W - 40, py := 80
-    Ui.Show(Format("x{} y{} w{} h{} NoActivate", px, py, W, H))
-    Ui.shown := true
-    PanelSeen(), OnMessage(0x3, (*) => (PanelSeen(), "")), SetTimer(PanelSeen, 500)
-    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", Ui.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    c := Integer("0x" T.line)
-    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", Ui.Hwnd, "uint", 34, "uint*", (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16), "uint", 4)
+; ---------------------------------------------------------------- page: theme
+ThemePage() {
+    global BoardLook, PieceLook
+    W := PageStart("theme", 880, 720), T := Ui.T, PageHead(W, "Theme", "How everything looks. Skins are only on the boards I draw, not on the chess site.")
+    Lab(y, txt) => (W.SetFont("s10 Bold c" T.dim, "Segoe UI"), W.AddText(Format("x25 y{} w600 h20", y), txt))
+    Tile(x, y, wide, h, name, on, fn, draw) {
+        p := W.AddPicture(Format("x{} y{} w{} h{}", x, y, wide, h)), bg := GBegin(wide, h, W.z), gr := bg[2]
+        GFill(gr, Argb(T.bg), 0, 0, wide, h), GRound(gr, on ? 0xFF1E7A52 : Argb(T.card), 1, 1, wide - 2, h - 2, 10), draw(gr)
+        GText(gr, (on ? Chr(0x2714) " " : "") name, 2, h - 28, wide - 4, 24, on ? 0xFFFFFFFF : Argb(T.txt), 13, "Segoe UI Symbol"), GEnd(p, bg), p.OnEvent("Click", fn)
+    }
+    Lab(84, "WINDOW")
+    for i, name in ThemeOrder
+        Tile(24 + (i - 1) * 210, 108, 202, 132, name, name = UiTheme, Theme_.Bind(name), DrawTheme_.Bind(Themes[name]))
+    Lab(256, "BOARD")
+    for i, name in ["Theme", "Wood", "Green", "Blue", "Purple", "Pink", "Ice", "Night", "Lava"]
+        Tile(24 + (i - 1) * 93, 280, 87, 104, name, name = BoardLook, Skin_.Bind("BoardLook", name), DrawBoard_.Bind(name))
+    Lab(400, "PIECES")
+    for i, name in ["Classic", "Gold and silver", "Fire and ice", "Neon", "Candy", "Wood", "Ghost"]
+        Tile(24 + (i - 1) * 119.6, 424, 113, 124, name, name = PieceLook, Skin_.Bind("PieceLook", name), DrawPieces_.Bind(name))
+    RowMake(W, 570, "Window size", "It already fits itself to your screen."), Chips(W, 356, 585, 484, 36, ["Small", "Normal", "Big"], UiSize = "Small" ? 1 : UiSize = "Big" ? 3 : 2, (i) => UiSet("Size", ["Small", "Normal", "Big"][i]))
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), W.AddText("x25 y654 w830 h20", "Your boards, GIFs and share cards use these skins too.")
+    DrawTheme_(t_, gr) {
+        GFill(gr, Argb(t_.bg), 12, 12, 178, 88), GFill(gr, Argb(t_.card), 12, 12, 44, 88), GFill(gr, Argb(t_.acc), 18, 22, 32, 6)
+        Loop 4
+            GFill(gr, Argb(t_.btnH), 18, 26 + A_Index * 14, 32, 6)
+        Loop 16
+            n := A_Index - 1, GFill(gr, Argb(Mod(Mod(n, 4) + n // 4, 2) ? t_.dark : t_.light), 66 + Mod(n, 4) * 18, 20 + n // 4 * 18, 18, 18)
+        GFill(gr, Argb(t_.txt), 148, 24, 34, 6), GFill(gr, Argb(t_.dim), 148, 36, 26, 5), GFill(gr, 0xFF1E7A52, 148, 76, 34, 16)
+    }
+    DrawBoard_(name, gr) {
+        was := BoardLook, BoardLook := name, c := BoardSkin(T), BoardLook := was
+        Loop 9
+            n := A_Index - 1, GFill(gr, Argb(Mod(n, 2) ? c.dark : c.light), 14 + Mod(n, 3) * 20, 12 + n // 3 * 20, 20, 20)
+    }
+    DrawPieces_(name, gr) {
+        static fam := 0
+        if !fam
+            DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI Symbol", "ptr", 0, "ptr*", &fam)
+        was := PieceLook, c := BoardSkin(T), GFill(gr, Argb(c.dark), 10, 16, 47, 70), GFill(gr, Argb(c.light), 57, 16, 46, 70)
+        PieceLook := name, GPiece(gr, fam, "N", 8, 25, 50), GPiece(gr, fam, "q", 55, 25, 50), PieceLook := was
+    }
+    Theme_(name, *) => name = UiTheme ? 0 : UiSet("Theme", name)
+    Skin_(key, name, *) => (UiSet(key, name), PageAgain("theme"))
+    PageShow(W)
+}
+
+; ---------------------------------------------------------------- page: other
+OtherPage() {
+    W := PageStart("other", 880, 720), T := Ui.T, PageHead(W, "Other", "Trash talk, win screen, screen sharing, keys and files."), X := 356, WW := 484
+    RowMake(W, 84, "Trash talk", "A big speech bubble by the board."), Chips(W, X, 99, WW, 36, ["On", "Off"], Fun & 1 ? 1 : 2, (i) => UiSet("Fun", i = 1 ? 1 : 0))
+    RowMake(W, 158, "Win screen", "Their king falls over when it wins."), Chips(W, X, 173, WW, 36, ["On", "Off"], BigWin ? 1 : 2, (i) => UiSet("BigWin", i = 1 ? 1 : 0))
+    RowMake(W, 232, "On screen share", "Can others see this window and hints?"), Chips(W, X, 247, WW, 36, ["Show it", "Hide it"], StreamOn ? 1 : 2, (i) => UiSet("Stream", i = 1 ? 1 : 0))
+    W.SetFont("s10 Bold c" T.dim), W.AddText("x25 y320 w600 h20", "KEYS")
+    for i, k in [["F11", "Mark a corner of the board"], ["F12", "Start or stop"], ["F10", "It plays / you play"], ["F8", "Show more of the hint"], ["F9", "Save a queue button"], ["Ctrl + F11", "Hide or show this window"], ["Ctrl + F12", "Quit"]] {
+        x := 24 + Mod(i - 1, 2) * 420, y := 346 + (i - 1) // 2 * 50
+        W.AddText(Format("x{} y{} w412 h42 Background{}", x, y, T.card)), W.SetFont("s10 Bold c" T.acc), W.AddText(Format("x{} y{} w110 h42 +0x200 BackgroundTrans", x + 16, y), k[1])
+        W.SetFont("s10 Norm c" T.txt), W.AddText(Format("x{} y{} w270 h42 +0x200 BackgroundTrans", x + 130, y), k[2])
+    }
+    W.SetFont("s10 Bold c" T.txt), UiBtn(W, 24, 570, 270, 44, "OPEN ITS FOLDER", (*) => Run('explorer.exe "' A_ScriptDir '"'), T.btn, T.btnH), UiBtn(W, 304, 570, 270, 44, "SMALL WINDOW", (*) => UiSmall(true), T.btn, T.btnH), UiBtn(W, 584, 570, 272, 44, "QUIT", (*) => ExitApp(), T.btn, "8A2433")
+    W.SetFont("s9 Norm c" T.dim), W.AddText("x25 y634 w830 h40", "Version " ChessVer ". It looks for updates by itself and asks before it swaps.")
+    PageShow(W)
+}
+
+; ---------------------------------------------------------------- the small window, for next to the board
+MiniMake(T) {
+    M := Ui.mini := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Small", Min(1.25, Ui.z)), M.BackColor := T.bg
+    M.AddText("x0 y0 w380 h3 Background" T.acc)
+    M.SetFont("s10 Norm c" T.txt, "Segoe UI"), M.status := M.AddText("x16 y12 w296 h40", "")
+    M.SetFont("s11 Bold c" T.txt, "Segoe UI Symbol"), UiBtn(M, 324, 12, 40, 30, Chr(0x2197), (*) => UiSmall(false), T.btn, T.btnH)
+    M.SetFont("s20 Bold c" T.txt, "Segoe UI"), M.eval := M.AddText("x16 y54 w120 h38", "50%")
+    M.SetFont("s8 Bold c" T.dim), M.AddText("x140 y56 w110 h15", "YOUR BEST"), M.AddText("x254 y56 w110 h15", "THEIR BEST")
+    M.SetFont("s12 Bold c4DF0A0", "Consolas"), M.best := M.AddText("x140 y70 w112 h24", "-"), M.SetFont("cFF6B6B"), M.theirs := M.AddText("x254 y70 w112 h24", "-")
+    M.bar := M.AddProgress("x16 y98 w348 h8 Range0-1000 cF2F2F2 Background2A2E38", 500)
+    M.SetFont("s10 Bold c" T.txt, "Segoe UI"), UiBtn(M, 16, 116, 90, 38, "HINT", (*) => NextHint(), T.btn, T.btnH), M.mode := UiBtn(M, 112, 116, 110, 38, "", (*) => SetMode(PlayMode = "Auto" ? "Manual" : "Auto"), T.btn, T.btnH)
+    M.run := UiBtn(M, 228, 116, 136, 38, "", (*) => ToggleRun(), "1E7A52", "26996A"), M.w := Round(380 * M.z), M.h := Round(168 * M.z)
+}
+
+UiSmall(on, auto := false) {
+    if (on = Ui.small)
+        return
+    Ui.small := on, Ui.auto_ := on && auto, M := Ui.mini
+    if !Ui.shown
+        return
+    if !on {
+        M.Hide(), Ui.Show("NoActivate"), WinActivate("ahk_id " Ui.Hwnd), PanelSeen()
+        return
+    }
+    px := IniRead(Ini, "Panel", "SmallX", ""), py := IniRead(Ini, "Panel", "SmallY", "")
+    if !(IsInteger(px) && IsInteger(py) && OnScreen(px, py, M.w) && !Covers(px, py, M.w, M.h)) {
+        at := SpotFor(M.w, M.h), px := IsObject(at) ? at[1] : A_ScreenWidth - M.w - 20, py := IsObject(at) ? at[2] : 20
+    }
+    Ui.Hide(), M.Show(Format("x{} y{} w{} h{} NoActivate", px, py, M.w, M.h)), PanelSeen()
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", M.Hwnd, "uint", 33, "int*", 2, "uint", 4)
+}
+
+PanelHwnd() => Ui.small ? Ui.mini.Hwnd : Ui.Hwnd
+; Is there a window of mine to read something in?
+PanelUp() {
+    try return IsObject(Ui) && Ui.shown && WinGetMinMax("ahk_id " PanelHwnd()) != -1
+    return false
+}
+
+; Would a window here be in the way of a click on the board or on a queue button?
+Covers(x, y, w, h) {
+    if (Brd.w && x < Brd.x + Brd.w + 8 && x + w > Brd.x - 8 && y < Brd.y + Brd.h + 8 && y + h > Brd.y - 8)
+        return true
+    if QueueOn
+        for b in QBtns
+            if (b.x > x - 20 && b.x < x + w + 20 && b.y > y - 20 && b.y < y + h + 20)
+                return true
+    return false
+}
+OnScreen(x, y, w) {
+    Loop MonitorGetCount() {
+        MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
+        if (x + w // 2 >= l && x + w // 2 < r && y >= t - 10 && y < b - 60)
+            return true
+    }
+    return false
+}
+SpotFor(w, h) {
+    Loop MonitorGetCount() {
+        MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
+        if (w > r - l || h > b - t)
+            continue
+        for at in [[r - w - 12, t + (b - t - h) // 2], [l + 12, t + (b - t - h) // 2], [l + (r - l - w) // 2, t + (b - t - h) // 2], [r - w - 12, t + 12], [r - w - 12, b - h - 12], [l + 12, t + 12], [l + 12, b - h - 12]]
+            if !Covers(at[1], at[2], w, h)
+                return [Max(l, at[1]), Max(t, at[2])]
+    }
+    return ""
+}
+
+; While it plays, the big window can't be on the board: my own clicks would hit it. It goes next to it, or gets small.
+UiClear() {
+    if (!IsObject(Ui) || !Ui.shown || Ui.small || WinGetMinMax("ahk_id " Ui.Hwnd) = -1)
+        return
+    WinGetPos(&x, &y, &w, &h, Ui.Hwnd)
+    if !Covers(x, y, w, h)
+        return
+    if IsObject(at := SpotFor(w, h))
+        Ui.Move(at[1], at[2]), Note("Window moved off the board")
+    else
+        UiSmall(true, true), Note("Window made small: it was on the board")
+}
+
+; Lets others see the window on a screen share, but only while it is well clear of the board: my own pictures of the
+; board would have it in them too. Says whether that just changed.
+PanelMoved(*) {
+    PanelSeen()
+}
+PanelSeen(*) {
+    static was := ""
+    PopupSeen(Upd.win)
+    if (!IsObject(Ui) || !Ui.HasProp("shown") || !Ui.shown)
+        return false
+    if (Gm.running && !GetKeyState("LButton", "P"))
+        try UiClear()
+    try hwnd := PanelHwnd(), WinGetPos(&x, &y, &w, &h, hwnd)
+    catch
+        return false
+    m := Round(0.21 * Max(Brd.w, Brd.h))
+    clear := x >= Brd.x + Brd.w + m || x + w <= Brd.x - m || y >= Brd.y + Brd.h + m || y + h <= Brd.y - m
+    how := StreamOn && clear ? 0 : 0x11
+    if (was = hwnd " " how)
+        return false
+    was := hwnd " " how
+    DllCall("SetWindowDisplayAffinity", "ptr", hwnd, "uint", how)
+    return true
 }
 
 ; The same for a popup: others see it too, unless it's so close to the board or a queue button that I'd read it as part of those.
@@ -2667,59 +3079,40 @@ PopupSeen(g) {
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", open ? 0 : 0x11)
 }
 
-; Lets others see the panel on a screen share, but only while it is well clear of the board: my own pictures of the
-; board would have it in them too. Says whether that just changed.
-PanelSeen(*) {
-    static was := ""
-    PopupSeen(Upd.win)
-    if (!IsObject(Ui) || !Ui.HasProp("shown") || !Ui.shown)
-        return false
-    try WinGetPos &x, &y, &w, &h, Ui.Hwnd
-    catch
-        return false
-    m := Round(0.21 * Max(Brd.w, Brd.h))
-    clear := x >= Brd.x + Brd.w + m || x + w <= Brd.x - m || y >= Brd.y + Brd.h + m || y + h <= Brd.y - m
-    how := StreamOn && clear ? 0 : 0x11
-    if (was = Ui.Hwnd " " how)
-        return false
-    was := Ui.Hwnd " " how
-    DllCall("SetWindowDisplayAffinity", "ptr", Ui.Hwnd, "uint", how)
-    return true
-}
-
-UiButton(x, y, w, h, label, fn, col, hover, font := "") {
-    if (font != "")
-        Ui.SetFont(font)
-    b := Ui.AddText(Format("x{} y{} w{} h{} Center +0x200 Background{}", x, y, w, h, col), label)
-    b.OnEvent("Click", fn)
-    Ui.btn[b.Hwnd] := {ctl: b, col: col, hover: hover}
-    return b
-}
-
 UiHover(wp, lp, msg, hwnd) {
     static last := 0
     if !IsObject(Ui) || hwnd = last
         return
-    if Ui.btn.Has(last)
+    try if Ui.btn.Has(last)
         Ui.btn[last].ctl.Opt("Background" Ui.btn[last].col), Ui.btn[last].ctl.Redraw()
     last := hwnd
-    if Ui.btn.Has(hwnd)
+    try if Ui.btn.Has(hwnd)
         Ui.btn[hwnd].ctl.Opt("Background" Ui.btn[hwnd].hover), Ui.btn[hwnd].ctl.Redraw()
 }
 
+; The small window has no bar on top: it can be dragged anywhere.
 UiDrag(wp, lp, msg, hwnd) {
-    if IsObject(Ui) && !Ui.btn.Has(hwnd) && (hwnd = Ui.Hwnd || DllCall("GetParent", "ptr", hwnd, "ptr") = Ui.Hwnd)
-        && hwnd != Ui.moves.Hwnd
-        PostMessage 0xA1, 2, , , "ahk_id " Ui.Hwnd
+    if (IsObject(Ui) && IsObject(Ui.mini) && !Ui.btn.Has(hwnd) && (hwnd = Ui.mini.Hwnd || DllCall("GetParent", "ptr", hwnd, "ptr") = Ui.mini.Hwnd))
+        PostMessage 0xA1, 2, , , "ahk_id " Ui.mini.Hwnd
 }
 
 UiToggle() {
     if !IsObject(Ui)
         return
+    g := Ui.small ? Ui.mini : Ui
+    if (Ui.shown && !Ui.small && WinGetMinMax("ahk_id " Ui.Hwnd) = -1)
+        return Ui.Restore()
     if Ui.shown := !Ui.shown
-        Ui.Show("NoActivate")
+        g.Show("NoActivate"), WinMoveTop("ahk_id " g.Hwnd)
     else
-        Ui.Hide()
+        g.Hide()
+}
+
+UiPlaceSave() {
+    if (WinGetMinMax("ahk_id " Ui.Hwnd) != -1)
+        WinGetPos(&x, &y, , , Ui.Hwnd), IniWrite(x, Ini, "Panel", "BigX"), IniWrite(y, Ini, "Panel", "BigY")
+    if Ui.small
+        WinGetPos(&x, &y, , , Ui.mini.Hwnd), IniWrite(x, Ini, "Panel", "SmallX"), IniWrite(y, Ini, "Panel", "SmallY")
 }
 
 UiMarkHelp() => UiStatus("Hover the board's TOP-LEFT corner and press F11, then its BOTTOM-RIGHT corner and F11 again.", "FFD166")
@@ -2731,44 +3124,50 @@ UiStatus(msg, col := "") {
         : InStr(msg, "Thinking") ? "FFD166" : InStr(msg, "Your turn") = 1 ? "4DF0A0" : Ui.T.txt
     if (Ui.T.say != "")
         msg := Ui.T.say msg
-    if (Gm.talk != "" && A_TickCount < Gm.talkTill && StrLen(msg) <= 46)
-        msg .= "`n" Gm.talk
-    Ui.status.SetFont("c" c)
-    Ui.status.Value := msg
+    for x in [Ui.status, Ui.mini.status]
+        x.SetFont("c" c), x.Value := msg
 }
 
 UiRun() {
     if !IsObject(Ui)
         return
-    b := Ui.btn[Ui.run.Hwnd]
-    if Gm.running
-        Ui.run.Value := Chr(0x25A0) "  STOP", b.col := "8A2433", b.hover := "A82E40"
-    else
-        Ui.run.Value := Chr(0x25B6) "  " Ui.T.go, b.col := "1E7A52", b.hover := "26996A"
-    Ui.run.Opt("Background" b.col), Ui.run.Redraw()
+    for x in [Ui.run, Ui.mini.run] {
+        b := Ui.btn[x.Hwnd]
+        if Gm.running
+            x.Value := Chr(0x25A0) "  STOP", b.col := "8A2433", b.hover := "A82E40"
+        else
+            x.Value := Chr(0x25B6) "  " Ui.T.go, b.col := "1E7A52", b.hover := "26996A"
+        x.Opt("Background" b.col), x.Redraw()
+    }
+    if (!Gm.running && !Gm.loop && Ui.small && Ui.auto_)        ; it only got small because it was in the way
+        UiSmall(false)
 }
 
 UiMode() {
     if !IsObject(Ui)
         return
-    for c, on in Map(Ui.auto, PlayMode != "Manual", Ui.manual, PlayMode = "Manual") {
-        b := Ui.btn[c.Hwnd]
-        b.col := on ? "1E7A52" : Ui.T.btn, b.hover := on ? "26996A" : Ui.T.btnH
-        c.SetFont("c" (on ? "FFFFFF" : Ui.T.dim)), c.Opt("Background" b.col), c.Redraw()
-    }
+    UiLit(Ui.auto, PlayMode != "Manual"), UiLit(Ui.manual, PlayMode = "Manual")
+    Ui.mini.mode.Value := PlayMode = "Manual" ? "MANUAL" : "AUTOMATIC", PageAgain("gameplay")
 }
 
 UiQueue() {
     if !IsObject(Ui)
         return
-    b := Ui.btn[Ui.queue.Hwnd], on := QueueOn && QBtns.Length
     Ui.queue.Value := "AUTO QUEUE: " (!QueueOn ? "OFF" : !QBtns.Length ? "SET F9" : "ON (" QBtns.Length ")")
-    b.col := on ? "1E7A52" : Ui.T.btn, b.hover := on ? "26996A" : Ui.T.btnH
-    Ui.queue.SetFont("c" (on ? "FFFFFF" : Ui.T.dim)), Ui.queue.Opt("Background" b.col), Ui.queue.Redraw()
+    UiLit(Ui.queue, QueueOn && QBtns.Length), PageAgain("gameplay")
 }
 
-; ---------------------------------------------------------------- trash talk and sounds
-; Looks at the moves since last time. The biggest thing that happened gets the sound, and maybe a line in the panel.
+; A rounded box.
+GRound(gr, argb, x, y, w, h, r) {
+    DllCall("gdiplus\GdipCreatePath", "int", 0, "ptr*", &pa := 0), d := r * 2
+    for a in [[x, y, 180], [x + w - d, y, 270], [x + w - d, y + h - d, 0], [x, y + h - d, 90]]
+        DllCall("gdiplus\GdipAddPathArc", "ptr", pa, "float", a[1], "float", a[2], "float", d, "float", d, "float", a[3], "float", 90)
+    DllCall("gdiplus\GdipClosePathFigure", "ptr", pa), GPath(gr, pa, argb), DllCall("gdiplus\GdipDeletePath", "ptr", pa)
+}
+
+
+; ---------------------------------------------------------------- trash talk
+; Looks at the moves since last time. The biggest thing that happened may get a line.
 MoveFx() {
     n := Gm.moves.Length
     if (Gm.fxN > n)                                             ; the board was read again
@@ -2791,7 +3190,6 @@ MoveFx() {
     Gm.fxN := n
     if !top
         return
-    PlayFx(what = "promoed" ? "lose" : what = "checked" ? "check" : what)
     if (Random(1, 100) <= (top = 2 && piece = "p" ? 35 : 80))
         Talk(what, piece)
 }
@@ -2814,42 +3212,16 @@ Talk(what, piece := "") {
         if (txt != last)
             break
     }
-    last := txt, Gm.talk := StrReplace(txt, "{}", names.Has(piece) ? names[piece] : "piece"), Gm.talkTill := A_TickCount + 9000
+    last := txt, Gm.talk := StrReplace(txt, "{}", names.Has(piece) ? names[piece] : "piece")
+    TalkShow(Gm.talk, what ~= "^(take|check|promo|Wins)$" ? 0xFF1E9A62 : what = "Draws" ? 0xFF5A6478 : 0xFFD8444F)
 }
 
 ; Made here instead of kept in sound files, so the script is all anyone needs. Each note is [pitch, milliseconds].
-PlayFx(name) {
-    static made := Map(), notes := Map("take", [[540, 40], [270, 100]], "lose", [[310, 70], [185, 150]], "check", [[880, 80], [1175, 150]]
-        , "promo", [[523, 70], [659, 70], [784, 70], [1047, 220]], "Wins", [[523, 110], [659, 110], [784, 110], [1047, 230], [784, 110], [1047, 520]]
-        , "Losses", [[392, 230], [370, 230], [349, 230], [330, 620]], "Draws", [[440, 150], [440, 260]])
-    if !(Fun & 2)
-        return
-    if !made.Has(name)
-        made[name] := MakeWav(notes[name])
-    DllCall("winmm\PlaySoundW", "ptr", made[name], "ptr", 0, "uint", 7)          ; carries on while the game does
-}
 
-MakeWav(notes) {
-    rate := 22050, n := 0
-    for x in notes
-        n += rate * x[2] // 1000
-    w := Buffer(44 + n * 2, 0), at := 44
-    StrPut("RIFF", w, 4, "CP0"), NumPut("uint", 36 + n * 2, w, 4), StrPut("WAVEfmt ", w.Ptr + 8, 8, "CP0")
-    NumPut("uint", 16, "ushort", 1, "ushort", 1, "uint", rate, "uint", rate * 2, "ushort", 2, "ushort", 16, w, 16)
-    StrPut("data", w.Ptr + 36, 4, "CP0"), NumPut("uint", n * 2, w, 40)
-    for x in notes {
-        c := rate * x[2] // 1000, k := 6.2831853 * x[1] / rate
-        Loop c {
-            i := A_Index, v := (Sin(k * i) + 0.35 * Sin(2 * k * i)) * Exp(-3 * i / c) * Min(1, i / 60, (c - i) / 60)
-            NumPut("short", Round(v * 8500), w, at), at += 2
-        }
-    }
-    return w
-}
 
 ; ---------------------------------------------------------------- the last game: how it went, and playing it back
 GameEnded(res) {
-    how := GameStyle(), Gm.result := res, PlayFx(res), Talk(res)
+    how := GameStyle(), Gm.result := res, Talk(res)
     IniWrite Number(IniRead(Ini, "Styles", how " " res, 0)) + 1, Ini, "Styles", how " " res
     try {
         if (res = "Wins" && BigWin) {
@@ -2871,6 +3243,7 @@ KeepGame() {
         return
     LastG := {start: Gm.start, first: Gm.first, my: Gm.my, flip: Gm.flip, fen: Gm.fen, moves: Gm.moves.Clone(), res: Gm.result, style: StyleName(GameStyle()), vals: [], best: [], busy: false, slot: 0, at: A_Now}
     SaveGame(LastG)
+    try NetGame(LastG)
     if (Gm.result = "" || Gm.quit)                              ; stopped by hand: looked at when you open it
         return
     if IsObject(Ui)
@@ -2955,16 +3328,18 @@ GameOpen() {
     return false
 }
 
+GamesMine(*) => (GuestGone(), LastOpen())
+GuestGone() {
+    global LastG
+    if (IsObject(LastG) && LastG.HasProp("guest"))
+        LastG := ""
+}
+
 LastOpen(*) {
     global GameWin
     LoadLast()
-    at := ""
-    if GameOpen() {
-        GameWin.GetPos(&gx, &gy), at := " x" gx " y" gy
-        GameWin.Destroy()
-    }
     T := IsObject(Ui) ? Ui.T : Themes["Dark"], g := LastG
-    W := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Games")
+    W := PageStart("games", 716, 564)
     GameWin := W, W.T := T, W.at := 0
     W.BackColor := T.bg
     W.SetFont("s15 Bold c" T.txt, "Segoe UI"), games := GameList(), names := [], now := 0
@@ -2976,7 +3351,7 @@ LastOpen(*) {
         W.SetFont("s9 Norm c" T.dim)
     } else
         W.SetFont("s15 Bold c" T.txt), W.AddText("x22 y14 w384", "Your games"), W.SetFont("s9 Norm c" T.dim)
-    W.AddText("x22 y48 w384", !IsObject(g) ? "Play one, then come back here." : (g.res = "Wins" ? "You won" : g.res = "Losses" ? "You lost" : g.res = "Draws" ? "Draw" : "Stopped early") "  " Chr(0xB7) "  you were " (g.my = "w" ? "white" : "black") "  " Chr(0xB7) "  " g.style (g.fen != "" ? "  " Chr(0xB7) "  from the middle on" : ""))
+    W.AddText("x22 y48 w384", !IsObject(g) ? "Play one, then come back here." : (g.HasProp("guest") ? g.guest (g.res = "Wins" ? " won" : g.res = "Losses" ? " lost" : " drew") : g.res = "Wins" ? "You won" : g.res = "Losses" ? "You lost" : g.res = "Draws" ? "Draw" : "Stopped early") "  " Chr(0xB7) (g.HasProp("guest") ? "  was " : "  you were ") (g.my = "w" ? "white" : "black") "  " Chr(0xB7) "  " g.style (g.fen != "" ? "  " Chr(0xB7) "  from the middle on" : ""))
     W.pic := W.AddPicture("x22 y72 w384 h384")
     W.SetFont("s10 Norm c" T.txt), W.say := W.AddText("x22 y466 w384 h40", "")
     W.SetFont("s10 Bold c" T.txt)
@@ -2985,7 +3360,7 @@ LastOpen(*) {
         c.OnEvent("Click", b[3]), c.OnEvent("DoubleClick", b[3])
     }
     W.SetFont("s10 Norm c" T.txt, "Consolas"), W.sum := W.AddText("x424 y22 w270 h84", "")
-    W.SetFont("s10 Norm c" T.txt, "Consolas"), W.list := W.AddListBox("x424 y112 w270 h162 AltSubmit Background" T.card, [])
+    W.SetFont("s10 Norm c" T.txt, "Consolas"), W.list := W.AddListBox("x424 y112 w270 h162 AltSubmit -0x800000 -E0x200 Background" T.card, [])
     W.list.OnEvent("Change", (c, *) => ReplayTo(c.Value - 1))
     W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText("x424 y282 w270", "WINS BY PLAY STYLE")
     W.SetFont("s9 Norm c" T.txt, "Segoe UI"), rows := 0
@@ -2998,8 +3373,7 @@ LastOpen(*) {
     if !rows
         W.AddText("x424 y300 w270", "Counts from the next game you finish.")
     W.SetFont("s10 Bold cFFFFFF"), c := W.AddText("x424 y512 w270 h34 Center +0x200 Background1E7A52", "SAVE AS GIF"), c.OnEvent("Click", GifSave)
-    W.OnEvent("Escape", (*) => W.Destroy())
-    W.Show("w716 h564" (at != "" ? at : "")), ReplayFill()
+    PageShow(W), ReplayFill()
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", W.Hwnd, "uint", 20, "int*", 1, "uint", 4)
     if (!IsObject(g) || g.vals.Length || g.busy)
         return
@@ -3247,7 +3621,7 @@ AwardShow(got, head := "") {
     static box := ""
     try box.Destroy()
     T := Ui.T, W := 340, rows := Min(got.Length, 4), H := 48 + rows * 40 + (got.Length > rows ? 20 : 0)
-    box := g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000020 -DPIScale", "Chess Player - Achievement")
+    box := g := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000020 -DPIScale", "Chess Player - Achievement", Min(1.25, Ui.z))
     WinSetTransparent 250, g.Hwnd
     g.BackColor := T.card, g.AddText(Format("x0 y0 w{} h3 BackgroundFFC83D", W))
     g.SetFont("s9 Bold cFFC83D", "Segoe UI"), g.AddText(Format("x18 y14 w{}", W - 36), head != "" ? head : got.Length > 1 ? got.Length " ACHIEVEMENTS UNLOCKED" : "ACHIEVEMENT UNLOCKED")
@@ -3258,7 +3632,7 @@ AwardShow(got, head := "") {
     }
     if (got.Length > rows)
         g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y{} w{} h18", H - 26, W - 36), "and " got.Length - rows " more")
-    at := UpdateSpot(W, H, true)
+    W := Round(W * g.z), H := Round(H * g.z), at := UpdateSpot(W, H, true)
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
     g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
@@ -3269,10 +3643,7 @@ AwardShow(got, head := "") {
 }
 
 AwardsOpen(*) {
-    static win := ""
-    try win.Destroy()
-    T := Ui.T, list := AwardList(), have := 0
-    win := g := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Achievements"), g.BackColor := T.bg
+    T := Ui.T, list := AwardList(), have := 0, g := PageStart("awards", 700, 100 + Ceil(list.Length / 2) * 42)
     for a in list
         have += IniRead(Ini, "Awards", a[1], "") != ""
     g.SetFont("s15 Bold c" T.txt, "Segoe UI"), g.AddText("x22 y16 w300", "Achievements")
@@ -3284,57 +3655,172 @@ AwardsOpen(*) {
         g.SetFont("s10 Bold c" (day != "" ? T.txt : T.dim), "Segoe UI"), g.AddText(Format("x{} y{} w290 h18", x + 32, y), a[2])
         g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x{} y{} w290 h17", x + 32, y + 18), a[3])
     }
-    g.OnEvent("Escape", (*) => g.Destroy()), g.Show("w700 h" 100 + Ceil(list.Length / 2) * 42)
+    PageShow(g)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 20, "int*", 1, "uint", 4)
 }
 
 ; ---------------------------------------------------------------- the win screen
 ; Confetti and CHECKMATE over the board for four seconds. Clicks go straight through it.
+; Puts a drawing on a see-through window, a = how solid (0 to 1). The drawing is gone after this.
+Layer(hwnd, bg, W, H, a := 1) {
+    DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "ptr", bg[1], "ptr*", &hbm := 0, "uint", 0)
+    DllCall("gdiplus\GdipDeleteGraphics", "ptr", bg[2]), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
+    dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr"), old := DllCall("SelectObject", "ptr", dc, "ptr", hbm, "ptr")
+    ok := DllCall("UpdateLayeredWindow", "ptr", hwnd, "ptr", 0, "ptr", 0, "int64*", W | H << 32, "ptr", dc, "int64*", 0, "uint", 0, "uint*", 0x01000000 | Round(255 * Max(0, Min(1, a))) << 16, "uint", 2)
+    DllCall("SelectObject", "ptr", dc, "ptr", old), DllCall("DeleteDC", "ptr", dc), DllCall("DeleteObject", "ptr", hbm)
+    return ok
+}
+
+; How wide a bold text comes out.
+GWide(txt, size) {
+    bg := GBegin(4, 4)
+    DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI", "ptr", 0, "ptr*", &fam := 0)
+    DllCall("gdiplus\GdipCreateFont", "ptr", fam, "float", size, "int", 1, "int", 2, "ptr*", &fnt := 0)
+    DllCall("gdiplus\GdipStringFormatGetGenericTypographic", "ptr*", &fmt := 0)
+    rc := Buffer(16, 0), NumPut("float", 9000, "float", 900, rc, 8), box := Buffer(16, 0)
+    DllCall("gdiplus\GdipMeasureString", "ptr", bg[2], "wstr", txt, "int", -1, "ptr", fnt, "ptr", rc, "ptr", fmt, "ptr", box, "ptr", 0, "ptr", 0)
+    DllCall("gdiplus\GdipDeleteFont", "ptr", fnt), DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+    DllCall("gdiplus\GdipDeleteGraphics", "ptr", bg[2]), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
+    return NumGet(box, 8, "float")
+}
+
+; Trash talk in a big speech bubble right by the board. Clicks go through it and it never covers the board
+; if there's room anywhere next to it.
+TalkShow(txt, col) {
+    static g := "", t0 := 0, say := "", tint := 0, W := 0, H := 0, z := 1
+    if !Brd.w
+        return
+    k := Max(0.75, Min(1.3, Brd.w / 900)), z := k, say := txt, tint := col
+    W := Round((GWide(txt, 34) + 130) * k), H := Round(84 * k), at := TalkSpot(W, H)
+    if !IsObject(g)
+        g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale", "Chess Player - Talk")
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
+    t0 := A_TickCount
+    SetTimer Frame_, 16
+    Frame_()
+    Frame_() {
+        local s := (A_TickCount - t0) / 1000, pop, bg, w1, h1
+        if (s > 4.2) {
+            SetTimer Frame_, 0
+            g.Destroy(), g := ""
+            return
+        }
+        if (s > 0.4 && s < 3.7) {                               ; nothing moves: draw it once more and wait
+            SetTimer Frame_, -Max(20, Round(3700 - s * 1000))
+            pop := 1
+        } else {
+            SetTimer Frame_, 16
+            pop := s < 0.16 ? 0.7 + 0.35 * s / 0.16 : s < 0.28 ? 1.05 - 0.05 * (s - 0.16) / 0.12 : 1
+        }
+        bg := GBegin(W, H), w1 := W / z, h1 := H / z
+        DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", bg[2], "float", W / 2, "float", H / 2, "int", 0)
+        DllCall("gdiplus\GdipScaleWorldTransform", "ptr", bg[2], "float", z * pop * 0.95, "float", z * pop * 0.95, "int", 0)
+        DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", bg[2], "float", -w1 / 2, "float", -h1 / 2, "int", 0)
+        GRound(bg[2], tint, 0, 0, w1, h1, 22), GRound(bg[2], 0xFFFFFFFF, 5, 5, w1 - 10, h1 - 10, 18)
+        GFill(bg[2], tint, 17, 17, 50, 50, true), GText(bg[2], Chr(0x265E), 17, 14, 50, 54, 0xFFFFFFFF, 36, "Segoe UI Symbol")
+        GText(bg[2], say, 72, 5, w1 - 84, h1 - 12, 0xFF14161C, 34)
+        Layer(g.Hwnd, bg, W, H, s > 3.7 ? (4.2 - s) / 0.5 : 1)
+    }
+}
+
+; Above the board, under it, or next to it. If it all is full: over the top edge of the board (my own pictures don't show it).
+TalkSpot(W, H) {
+    mid := Brd.x + (Brd.w - W) // 2
+    Loop MonitorGetCount() {
+        MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
+        if (Brd.x + Brd.w // 2 < l || Brd.x + Brd.w // 2 >= r || Brd.y + Brd.h // 2 < t || Brd.y + Brd.h // 2 >= b)
+            continue
+        x := Max(l + 4, Min(r - W - 4, mid))
+        for at in [[x, Brd.y - H - 6], [x, Brd.y + Brd.h + 6], [Brd.x + Brd.w + 12, Brd.y + Brd.h // 3], [Brd.x - W - 12, Brd.y + Brd.h // 3]]
+            if (at[1] >= l && at[1] + W <= r && at[2] >= t && at[2] + H <= b)
+                return at
+        return [x, Max(t, Brd.y)]
+    }
+    return [mid, Brd.y]
+}
+
+; The win: a dark band opens over the board, their king tips over and hits the ground, and CHECKMATE slams in.
 WinScreen(line) {
     static on := ""
     if IsObject(on)
         return
-    W := 900, H := 560, cols := [0xFFFFC83D, 0xFF4DF0A0, 0xFFFF6B6B, 0xFF5AB0FF, 0xFFC08CFF, 0xFFFFFFFF], bits := []
+    W := Max(640, Brd.w), H := Round(W * 0.56), z := W / 1000, ends := 4.8, hit := 1.05, sparks := [], dust := []
     g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale", "Chess Player - Checkmate")
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", StreamOn && !QueueOn ? 0 : 0x11)
-    Loop 110
-        bits.Push({x: W / 2 + Random(-60, 60), y: H * 0.55, vx: Random(-560, 560), vy: Random(-900, -250), s: Random(7, 14), c: cols[Mod(A_Index, 6) + 1], t: Random(0, 628) / 100, r: Random(4, 11)})
+    Loop 46
+        sparks.Push({x: Random(0, 1000), y: Random(0, 560), v: Random(25, 110), s: Random(20, 55) / 10, t: Random(0, 628) / 100, w: Random(6, 30)})
+    Loop 44
+        dust.Push({a: Random(0, 314) / 100, v: Random(120, 620), s: Random(4, 13), gold: Mod(A_Index, 3)})
+    letters := [], full := 0, size := 128, king := Gm.my = "w" ? "k" : "K"
+    for c in StrSplit("CHECKMATE")
+        wide := GWide(c, size) + 5, letters.Push({c: c, x: full, w: wide}), full += wide
+    DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI Symbol", "ptr", 0, "ptr*", &fam := 0)
     g.Show(Format("x{} y{} w{} h{} NoActivate", Round(Brd.x + Brd.w / 2 - W / 2), Round(Brd.y + Brd.h / 2 - H / 2), W, H))
     on := g, t0 := A_TickCount
-    SetTimer Frame_, 33
+    SetTimer Frame_, 16
+    Move_(gr, x, y) => DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", x, "float", y, "int", 0)
     Frame_() {
-        s := (A_TickCount - t0) / 1000
-        if (s > 4) {
+        local s := (A_TickCount - t0) / 1000, bg, gr, open, half, after, shake, turn, k, big, i, b, d, L, y, r
+        if (s > ends) {
             SetTimer Frame_, 0
-            on := "", g.Destroy()
+            on := "", g.Destroy(), DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
             return
         }
-        bg := GBegin(W, H), gr := bg[2]
-        for b in bits {
-            wide := b.s * Abs(Cos(b.t + b.r * s)), x := b.x + b.vx * s * (1 - s * 0.08), y := b.y + b.vy * s + 330 * s * s
-            if (y < H && x > 0 && x < W)
-                GFill(gr, b.c, x - wide / 2, y, Max(1.5, wide), b.s * 1.4)
+        bg := GBegin(W / z, H / z, z), gr := bg[2], after := s - hit
+        ; the band opens from a line, and closes to one
+        open := s < 0.28 ? 1 - (1 - s / 0.28) ** 3 : s > ends - 0.3 ? Max(0, (ends - s) / 0.3) ** 2 : 1
+        half := Max(3, 262 * open)
+        GFill(gr, 0xEE0B0C12, 0, 280 - half, 1000, half * 2)
+        GFill(gr, 0xFFFFC83D, 0, 280 - half, 1000, 5), GFill(gr, 0xFFFFC83D, 0, 275 + half, 1000, 5)
+        if (open > 0.97) {
+            shake := after > 0 && after < 0.4 ? 13 * (1 - after / 0.4) : 0
+            if shake
+                Move_(gr, shake * Sin(s * 95), shake * Cos(s * 80))
+            for b in sparks {
+                y := 540 - Mod(540 - b.y + b.v * s, 510)
+                GFill(gr, Round(150 * Min(1, (y - 20) / 200)) << 24 | 0xFFC83D, b.x + b.w * Sin(b.t + s * 1.6), y, b.s, b.s, true)
+            }
+            ; the king: wobbles, falls on its side, bounces once
+            k := (s - 0.45) / (hit - 0.45)
+            turn := s < 0.45 ? 4 * Sin((s - 0.28) * 36) : k < 1 ? 90 * k ** 3 : after < 0.22 ? 90 - 9 * Sin(after / 0.22 * 3.14159) : 90
+            GFill(gr, 0x60000000, 380 - 20 * Min(1, Max(0, k)), 236, 240 + 40 * Min(1, Max(0, k)), 20, true)
+            Move_(gr, 542 - 132 * Min(1, Max(0, k)), 244), DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", turn, "int", 0)
+            GPiece(gr, fam, king, -160, -212, 236)
+            DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", -turn, "int", 0), Move_(gr, -542 + 132 * Min(1, Max(0, k)), -244)
+            if (after > 0) {
+                if (after < 0.12)
+                    GFill(gr, Round(190 * (1 - after / 0.12)) << 24 | 0xFFFFFF, -20, 18, 1040, 524)
+                if (after < 0.8) {
+                    r := 60 + 760 * (1 - (1 - after / 0.8) ** 3)
+                    DllCall("gdiplus\GdipCreatePen1", "uint", Round(230 * (1 - after / 0.8)) << 24 | 0xFFC83D, "float", 12 * (1 - after / 0.8) + 1, "int", 2, "ptr*", &pn := 0)
+                    DllCall("gdiplus\GdipDrawEllipse", "ptr", gr, "ptr", pn, "float", 500 - r, "float", 240 - r * 0.24, "float", r * 2, "float", r * 0.48), DllCall("gdiplus\GdipDeletePen", "ptr", pn)
+                    for d in dust
+                        big := d.s * (1 - after / 0.8), GFill(gr, d.gold ? 0xFFFFC83D : 0xFFFFFFFF, 500 + Cos(d.a) * d.v * after, Min(520, 236 - Sin(d.a) * d.v * after * 0.8 + 520 * after * after), big, big, true)
+                }
+                ; one letter after the other comes down from huge to its place
+                for i, L in letters {
+                    k := (after - 0.1 - i * 0.05) / 0.17
+                    if (k <= 0)
+                        continue
+                    k := Min(1, k), big := size * (1 + 1.5 * (1 - k) ** 2), y := 335
+                    GText(gr, L.c, 500 - full / 2 + L.x + L.w / 2 - 200 + 5, y - 140 + 6, 400, 280, Round(255 * k) << 24, big)
+                    r := after - 0.75 - i * 0.05                ; a shine runs over them
+                    GText(gr, L.c, 500 - full / 2 + L.x + L.w / 2 - 200, y - 140, 400, 280, Round(255 * k) << 24 | (r > 0 && r < 0.13 ? 0xFFFFFF : 0xFFC83D), big)
+                }
+                if (after > 0.8)
+                    k := Min(1, (after - 0.8) / 0.25), GText(gr, line, 0, 424 + 24 * (1 - k) ** 2, 1000, 60, Round(255 * k) << 24 | 0xFFFFFF, 36)
+            }
         }
-        grow := s < 0.35 ? 1.25 * s / 0.35 : s < 0.5 ? 1.25 - 0.25 * (s - 0.35) / 0.15 : 1
-        for d in [[-3, 0], [3, 0], [0, -3], [0, 3], [4, 5]]
-            GText(gr, "CHECKMATE", d[1], H * 0.32 + d[2], W, 120, 0xE0101014, Max(1, 100 * grow))
-        GText(gr, "CHECKMATE", 0, H * 0.32, W, 120, 0xFFFFC83D, Max(1, 100 * grow))
-        if (s > 0.5) {
-            for d in [[-2, 0], [2, 0], [0, -2], [0, 2]]
-                GText(gr, line, d[1], H * 0.53 + d[2], W, 44, 0xE0101014, 28)
-            GText(gr, line, 0, H * 0.53, W, 44, 0xFFFFFFFF, 28)
-        }
-        DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "ptr", bg[1], "ptr*", &hbm := 0, "uint", 0)
-        DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
-        dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr"), old := DllCall("SelectObject", "ptr", dc, "ptr", hbm, "ptr")
-        DllCall("UpdateLayeredWindow", "ptr", g.Hwnd, "ptr", 0, "ptr", 0, "int64*", W | H << 32, "ptr", dc, "int64*", 0, "uint", 0, "uint*", 0x01000000 | Round(255 * Max(0, Min(1, (4 - s) / 0.6))) << 16, "uint", 2)
-        DllCall("SelectObject", "ptr", dc, "ptr", old), DllCall("DeleteDC", "ptr", dc), DllCall("DeleteObject", "ptr", hbm)
+        Layer(g.Hwnd, bg, W, H)
     }
 }
+
 
 ; ---------------------------------------------------------------- the last 20 games
 ; Each has a place of its own in "Chess Games.ini"; the newest takes the place of the oldest.
 SaveGame(g) {
+    if g.HasProp("guest")                                      ; a friend's game
+        return
     if !g.slot
         g.slot := Mod(Number(IniRead(GamesIni, "Games", "Last", 0)), 20) + 1, IniWrite(g.slot, GamesIni, "Games", "Last")
     s := "Game" g.slot
@@ -3696,7 +4182,7 @@ LevelShow() {
     if (!IsObject(Ui) || !Ui.HasProp("lvl"))
         return
     xp := XpNow(), l := LevelOf(xp), a := XpFor(l), b := XpFor(l + 1)
-    Ui.lvl.Value := "  Level " l "  " Chr(0xB7) "  " TitleOf(l) "  " Chr(0xB7) "  " (Gm.HasProp("gain") && Gm.gain ? "+" Gm.gain " XP" : (b - xp) " XP to go")
+    Ui.lvl.Value := "  Level " l "  " Chr(0xB7) "  " TitleOf(l) "`n  " (Gm.HasProp("gain") && Gm.gain ? "+" Gm.gain " XP" : (b - xp) " XP to go")
     Ui.lvlBar.Value := Round(1000 * (xp - a) / (b - a))
 }
 
@@ -3731,7 +4217,7 @@ MyStats() {
     for a in AwardList()
         got += IniRead(Ini, "Awards", a[1], "") != ""
     name := CleanName(IniRead(Ini, "Profile", "Name", ""))
-    return {id: IniRead(Ini, "Profile", "Id", "00000000"), xp: XpNow(), w: Num("Stats", "Wins"), l: Num("Stats", "Losses"), d: Num("Stats", "Draws"), run: Max(0, Num("Stats", "Best"), Num("Stats", "Streak")), fast: Best_("Fast"), rooks: Best_("r"), got: got, name: name = "" ? "Player" : name}
+    return {id: IniRead(Ini, "Profile", "Id", "00000000"), xp: XpNow(), w: Num("Stats", "Wins"), l: Num("Stats", "Losses"), d: Num("Stats", "Draws"), run: Max(0, Num("Stats", "Best"), Num("Stats", "Streak")), fast: Best_("Fast"), rooks: Best_("r"), got: got, name: Net.user != "" ? Net.user : name = "" ? "Player" : name}
 }
 
 CleanName(s) => Trim(SubStr(RegExReplace(s, "[\x00-\x1F|=\[\]]"), 1, 16))
@@ -3796,21 +4282,29 @@ FriendAdd(txt) {
     return new ? s.name " is on your list now." : s.name "'s stats are up to date."
 }
 
-; ---------------------------------------------------------------- the profile window: stats, challenges, friends, share card
+; ---------------------------------------------------------------- the profile window: stats, challenges, leaderboard, feed
 ProfileOpen(say := "", *) {
     global ProWin
-    at := "", say := IsObject(say) ? "" : say
-    try ProWin.GetPos(&wx, &wy), at := " x" wx " y" wy, ProWin.Destroy()
-    T := Ui.T, me := MyStats(), l := LevelOf(me.xp), W := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Profile"), ProWin := W, W.BackColor := T.bg
-    Btn(x, y, wide, label, fn, col := "", fg := "") {
-        W.SetFont("s10 Bold c" (fg = "" ? T.txt : fg), "Segoe UI"), c := W.AddText(Format("x{} y{} w{} h34 Center +0x200 Background{}", x, y, wide, col = "" ? T.btn : col), label), c.OnEvent("Click", fn)
+    say := IsObject(say) ? "" : say
+    T := Ui.T, me := MyStats(), l := LevelOf(me.xp), W := PageStart("profile", 758, 494), ProWin := W, W.BackColor := T.bg
+    live := NetIn() && !Net.codes, page := 0, spots := []
+    Btn(x, y, wide, label, fn, col := "", fg := "", high := 34) {
+        W.SetFont((high < 34 ? "s9" : "s10") " Bold c" (fg = "" ? T.txt : fg), "Segoe UI"), c := W.AddText(Format("x{} y{} w{} h{} Center +0x200 Background{}", x, y, wide, high, col = "" ? T.btn : col), label), c.OnEvent("Click", fn)
         return c
     }
     Head(x, y, txt) => (W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText(Format("x{} y{} w330", x, y), txt))
-    W.SetFont("s14 Bold c" T.txt, "Segoe UI")
-    e := W.AddEdit("x22 y18 w230 h32 -E0x200 Limit16 Background" T.card, me.name = "Player" ? "" : me.name), SendMessage(0x1501, 1, StrPtr("Your name"), e)
-    e.OnEvent("Change", (c, *) => IniWrite(CleanName(c.Value), Ini, "Profile", "Name"))
-    W.SetFont("s10 Bold c" T.acc), W.AddText("x264 y25 w100 Right", "Level " l)
+    e := ""
+    if NetIn() {
+        x := Net.info.Has(Net.id) ? Net.info[Net.id] : {pic: 0, col: 0}, av := W.AddPicture("x22 y12 w42 h42"), bg := GBegin(42, 42, W.z), GFill(bg[2], Argb(T.bg), 0, 0, 42, 42), Avatar(bg[2], x.pic, x.col, 0, 0, 42), GEnd(av, bg)
+        W.SetFont("s15 Bold c" T.txt, "Segoe UI"), c := W.AddText("x74 y17 w200 h30 +0x80", Net.user)
+        for c in [av, c]
+            c.OnEvent("Click", (*) => PersonOpen(Net.id))
+    } else {
+        W.SetFont("s14 Bold c" T.txt, "Segoe UI")
+        e := W.AddEdit("x22 y18 w230 h32 -E0x200 Limit16 Background" T.card, me.name = "Player" ? "" : me.name), SendMessage(0x1501, 1, StrPtr("Your name"), e)
+        e.OnEvent("Change", (c, *) => IniWrite(CleanName(c.Value), Ini, "Profile", "Name"))
+    }
+    W.SetFont("s10 Bold c" T.acc, "Segoe UI"), W.AddText("x274 y25 w90 Right", "Level " l)
     W.SetFont("s10 Norm c" T.txt), W.AddText("x22 y58 w342", TitleOf(l) "  " Chr(0xB7) "  " me.xp - XpFor(l) " of " XpFor(l + 1) - XpFor(l) " XP to level " l + 1)
     W.AddProgress(Format("x22 y80 w342 h8 Range0-1000 c{} Background{}", T.acc, T.line), Round(1000 * (me.xp - XpFor(l)) / (XpFor(l + 1) - XpFor(l))))
     for i, b in [["WIN RATE", WinRate(me) "%"], ["WINS", me.w], ["BEST STREAK", me.run], ["FASTEST WIN", me.fast ? me.fast " moves" : "-"], ["MOST ROOKS", me.rooks ? me.rooks : "-"], ["ACHIEVEMENTS", me.got "/" AwardList().Length]] {
@@ -3819,8 +4313,10 @@ ProfileOpen(say := "", *) {
         W.SetFont("s14 Bold c" T.txt), W.AddText(Format("x{} y{} w100 h26 BackgroundTrans", x + 8, y + 20), b[2])
     }
     Head(22, 226, "THE LAST 14 DAYS")
-    pic := W.AddPicture("x22 y244 w342 h150"), bg := GBegin(342, 150), DayGraph(bg[2], 342, 150, T), GEnd(pic, bg)
+    pic := W.AddPicture("x22 y244 w342 h150"), bg := GBegin(342, 150, W.z), DayGraph(bg[2], 342, 150, T), GEnd(pic, bg)
     Btn(22, 408, 168, "SHARE CARD", (*) => (Done_(CardSave())), "1E7A52", "FFFFFF"), Btn(196, 408, 168, "ACHIEVEMENTS", AwardsOpen)
+    if NetIn()
+        Btn(22, 448, 168, "EDIT PROFILE", (*) => EditOpen()), Btn(196, 448, 168, "LOG OUT", (*) => MsgBox("Log out of " Net.user " on this PC?", "Chess Player", "YesNo 0x40000 Owner" Ui.Hwnd) = "Yes" ? NetLogout() : 0)
     Head(388, 20, "TODAY'S CHALLENGES")
     for i, c in ChallengeList() {
         y := 40 + (i - 1) * 40, ok := c.n >= c.need
@@ -3828,76 +4324,630 @@ ProfileOpen(say := "", *) {
         W.SetFont("s10 Bold c" (ok ? T.dim : T.txt), "Segoe UI"), W.AddText(Format("x418 y{} w230 h18", y), c.txt)
         W.SetFont("s9 Norm c" T.dim), W.AddText(Format("x418 y{} w230 h17", y + 17), ok ? "Done, +" c.xp " XP" : (c.need > 1 ? c.n " of " c.need "  " Chr(0xB7) "  " : "") c.xp " XP")
     }
-    live := BoardAt != "" && Net.state = "member" && !Net.codes
-    Head(388, 170, live ? "LIVE LEADERBOARD" : "YOU AND YOUR FRIENDS")
-    W.SetFont("s8 Norm c" T.dim)
-    for p in [[388, 120, "NAME"], [514, 40, "LEVEL"], [560, 38, "WINS"], [602, 44, "WIN %"], [650, 42, "ROOKS"], [696, 40, live ? "SEEN" : ""]]
-        W.AddText(Format("x{} y190 w{}", p[1], p[2]), p[3])
-    W.SetFont("s10 Norm c" T.txt)
-    lv := W.AddListView("x386 y208 w350 h150 -Hdr -Multi -E0x200 +0x4 +LV0x10000 Background" T.card, ["n", "l", "w", "p", "r", "s", "id"])
-    Fill_() {
-        r := lv.GetNext(), keep := r ? lv.GetText(r, 7) : "", all := []
-        if live {
-            for s in Net.list {
-                at_ := 1
-                while (at_ <= all.Length && all[at_].xp >= s.xp)
-                    at_++
-                all.InsertAt(at_, s)
-            }
-        } else
-            all := Ranking()
-        lv.Opt("-Redraw"), lv.Delete()
-        for i, s in all {
-            mine := s.HasProp("me") && s.me
-            lv.Add(keep != "" && s.id = keep && !mine ? "Select" : "", i ".  " (live && s.playing ? Chr(0x25CF) " " : "") s.name (mine ? " (you)" : ""), LevelOf(s.xp), s.w, WinRate(s), s.rooks ? s.rooks : "-", live ? Ago(s.ago) : "", mine ? "" : s.id)
-        }
-        for i, wide in live ? [124, 46, 42, 48, 44, 44, 0] : [124, 46, 42, 48, 44, 0, 0]
-            lv.ModifyCol(i, wide)
-        lv.Opt("+Redraw")
-        if live
-            line.Value := Net.bad = "offline" ? "Can't reach the leaderboard right now. It keeps trying." : !Net.heard ? "Getting the leaderboard..." : Chr(0x25CF) " = playing right now. It updates by itself." (Net.owner && !Net.open ? " New people can't ask to join." : "")
-    }
     if live {
-        Btn(388, 366, 110, "REFRESH", (*) => (Done_("Looking..."), NetSend("look")))
+        tabs := Map()
+        for i, b in [["board", "LEADERBOARD"], ["week", "THIS WEEK"], ["feed", "FEED"]]
+            tabs[b[1]] := Btn(388 + (i - 1) * 118, 166, 112, b[2], Tab_.Bind(b[1]), Net.view = b[1] ? "1E7A52" : "", Net.view = b[1] ? "FFFFFF" : "", 28)
+        pic2 := W.AddPicture("x388 y202 w348 h198"), pic2.OnEvent("Click", Hit_), pic2.OnEvent("DoubleClick", (*) => 0)
+        Btn(388, 408, 44, Chr(0x25B2), (*) => Turn_(-1)), Btn(438, 408, 44, Chr(0x25BC), (*) => Turn_(1))
+        Btn(488, 408, Net.owner ? 122 : 248, "FRIEND CODES", (*) => (Net.codes := true, ProfileOpen()))
         if Net.owner
-            Btn(506, 366, 110, "KICK", (*) => Kick_()), Btn(624, 366, 112, Net.open ? "JOINS: ON" : "JOINS: OFF", (c, *) => (Net.open := !Net.open, c.Value := Net.open ? "JOINS: ON" : "JOINS: OFF", NetSend("open", Net.open ? 1 : 0)))
-        else
-            Btn(506, 366, 230, "LEAVE", (*) => MsgBox("Leave the live leaderboard? Your row there gets deleted.", "Chess Player", "YesNo 0x40000 Owner" W.Hwnd) = "Yes" ? NetSend("leave") : 0)
-        Btn(388, 408, 348, "FRIEND CODES", (*) => (Net.codes := true, ProfileOpen()))
+            Btn(616, 408, 120, Net.open ? "SIGN-UPS: ON" : "SIGN-UPS: OFF", (c, *) => (Net.open := !Net.open, c.Value := Net.open ? "SIGN-UPS: ON" : "SIGN-UPS: OFF", NetSend("open", Net.open ? 1 : 0)))
     } else {
+        Head(388, 170, "FRIEND CODES")
+        W.SetFont("s8 Norm c" T.dim)
+        for p in [[388, 120, "NAME"], [524, 40, "LEVEL"], [576, 38, "WINS"], [626, 44, "WIN %"], [680, 42, "ROOKS"]]
+            W.AddText(Format("x{} y190 w{}", p[1], p[2]), p[3])
+        W.SetFont("s10 Norm c" T.txt), lv := W.AddListView("x386 y208 w350 h150 -Hdr -Multi -E0x200 +0x4 +LV0x10000 Background" T.card, ["n", "l", "w", "p", "r", "id"])
+        for i, s in Ranking()
+            lv.Add(, i ".  " s.name (s.HasProp("me") ? " (you)" : ""), LevelOf(s.xp), s.w, WinRate(s), s.rooks ? s.rooks : "-", s.HasProp("me") ? "" : s.id)
+        for i, wide in [134, 52, 50, 54, 40, 0]
+            lv.ModifyCol(i, Round(wide * W.z))
         Btn(388, 366, 110, "COPY MY CODE", (*) => (A_Clipboard := CodeMake(MyStats()), Done_("Copied. Send it to a friend: they copy it and press ADD FRIEND.")))
-        Btn(506, 366, 110, "ADD FRIEND", (*) => ProfileOpen(FriendAdd(A_Clipboard)), "1E7A52", "FFFFFF")
-        Btn(624, 366, 112, "REMOVE", (*) => Gone_())
-        if (BoardAt != "" && Net.state = "member")
-            Btn(388, 408, 348, "LIVE LEADERBOARD", (*) => (Net.codes := false, ProfileOpen()), "1E7A52", "FFFFFF")
+        Btn(506, 366, 110, "ADD FRIEND", (*) => ProfileOpen(FriendAdd(A_Clipboard)), NetIn() ? "" : "1E7A52", NetIn() ? "" : "FFFFFF"), Btn(624, 366, 112, "REMOVE", (*) => Gone_())
+        if NetIn()
+            Btn(388, 408, 348, "BACK TO THE LEADERBOARD", (*) => (Net.codes := false, ProfileOpen()), "1E7A52", "FFFFFF")
         else if (BoardAt != "")
-            Btn(388, 408, 348, Net.state = "waiting" ? "WAITING FOR A YES" : "JOIN THE LIVE LEADERBOARD", (*) => Done_(NetJoin(CleanName(e.Value))), Net.state = "waiting" ? "" : "1E7A52", Net.state = "waiting" ? "" : "FFFFFF")
+            Btn(388, 408, 348, "LOG IN OR SIGN UP", (*) => LoginOpen(), "1E7A52", "FFFFFF")
     }
     W.SetFont("s9 Norm c" T.dim, "Segoe UI")
-    line := W.AddText("x388 y448 w348 h34", BoardAt = "" || Net.state != "" ? "To update a friend, copy their newest code and press ADD FRIEND." : "JOIN sends the name you typed and your chess stats to the leaderboard. The owner has to say yes.")
+    line := W.AddText("x388 y448 w348 h34", NetIn() ? "" : Net.state = "member" ? "Your spot on the leaderboard is kept. Sign up to get your profile." : "Sign up for a profile, the live leaderboard, the weekly race and the feed.")
     Done_(txt) => line.Value := txt
-    W.fill := (*) => Fill_(), W.say := (this_, txt) => Done_(txt), Fill_()
+    Tab_(name, *) {
+        Net.view := name, page := 0
+        for k, c in tabs
+            c.Opt("Background" (k = name ? "1E7A52" : T.btn)), c.SetFont("c" (k = name ? "FFFFFF" : T.txt)), c.Redraw()
+        Fill_()
+    }
+    Turn_(by) => (page := Max(0, page + by), Fill_())
+    Fill_() {
+        local i, s, x, y, who, list, bg, gr, j, b
+        if !live
+            return
+        list := Net.view = "feed" ? Net.feed : NetRanked(Net.view = "week"), page := Min(page, Max(0, Ceil(list.Length / 6) - 1)), spots := []
+        bg := GBegin(348, 198, W.z), gr := bg[2], GFill(gr, Argb(T.card), 0, 0, 348, 198)
+        if !list.Length
+            GText(gr, Net.heard ? "Nothing here yet." : "Getting it...", 0, 80, 348, 30, Argb(T.dim), 14)
+        Loop Min(6, list.Length - page * 6) {
+            i := page * 6 + A_Index, s := list[i], y := (A_Index - 1) * 33, spots.Push(s)
+            who := Net.view = "feed" ? s.who : s.id, x := Net.info.Has(who) ? Net.info[who] : {pic: 0, col: 0, week: 0, crowns: 0}
+            if (who = Net.id)
+                GFill(gr, Argb(T.acc, 28), 0, y, 348, 33)
+            GFill(gr, Argb(T.line), 0, y + 32, 348, 1)
+            if (Net.view = "feed") {
+                Avatar(gr, x.pic, x.col, 6, y + 4, 25), GText(gr, s.name " " FeedText(s), 37, y + 1, 212, 17, Argb(T.txt), 12, , 0, 1), GText(gr, s.ago < 90 ? "just now" : Ago(s.ago) " ago", 37, y + 16, 150, 14, Argb(T.dim), 10, , 0, 1)
+                for j, b in [["GG", s.gg, 252], [Chr(0x265B), s.crown, 300]]
+                    GFill(gr, Argb(s.did ? T.line : T.btn), b[3], y + 6, 44, 21), GText(gr, b[1] (b[2] ? " " b[2] : ""), b[3], y + 6, 44, 21, Argb(b[2] ? T.acc : T.dim), 11, j = 2 ? "Segoe UI Symbol" : "Segoe UI")
+                continue
+            }
+            GText(gr, i, 2, y, 24, 32, Argb(i = 1 ? "FFC93C" : T.dim), 13), Avatar(gr, x.pic, x.col, 28, y + 4, 25)
+            GText(gr, s.name (x.crowns ? "  " Chr(0x265B) (x.crowns > 1 ? x.crowns : "") : ""), 60, y + 1, 150, 17, Argb(T.txt), 13, "Segoe UI Symbol", 0, 1)
+            GText(gr, s.playing ? "playing now" : "Level " LevelOf(s.xp) "  " Chr(0xB7) "  " Ago(s.ago) (s.ago < 90 ? "" : " ago"), 60, y + 16, 150, 14, Argb(s.playing ? T.acc : T.dim), 10, , 0, 1)
+            GText(gr, Net.view = "week" ? x.week " XP" : s.w " won  " Chr(0xB7) "  " WinRate(s) "%" (s.rooks ? "  " Chr(0xB7) "  " Chr(0x265C) s.rooks : ""), 200, y, 140, 32, Argb(T.txt), 12, "Segoe UI Symbol", 2, 1)
+        }
+        GEnd(pic2, bg)
+        line.Value := Net.bad = "offline" ? "Can't reach the leaderboard right now. It keeps trying." : Net.view = "week" ? "Starts over every Monday. The one with the most XP gets a crown." : Net.view = "feed" ? "Press GG or the crown to send it." : "Click someone to see their profile."
+    }
+    Hit_(*) {
+        p := Buffer(8), DllCall("GetCursorPos", "ptr", p), DllCall("ScreenToClient", "ptr", pic2.Hwnd, "ptr", p), HitAt_(NumGet(p, 0, "int") / W.z, NumGet(p, 4, "int") / W.z)
+    }
+    HitAt_(x, y) {
+        local i, s
+        i := y // 33 + 1
+        if (i < 1 || i > spots.Length)
+            return
+        s := spots[i]
+        if (Net.view != "feed" || x < 250)
+            return PersonOpen(Net.view = "feed" ? s.who : s.id)
+        if (s.who = Net.id)
+            return Done_("That's yours. Others can send you one.")
+        if s.did
+            return Done_("You already sent one for this.")
+        s.did := 1, x < 298 ? s.gg++ : s.crown++, Fill_(), NetSend("react", s.no "`n" (x < 298 ? "g" : "c")), Done_("Sent.")
+    }
+    W.fill := (*) => Fill_(), W.say := (this_, txt) => Done_(txt), W.hit := (this_, x, y) => HitAt_(x, y), Fill_()
     if (say != "")
         Done_(say)
     if (live && A_TickCount - Net.looked > 5000)
         NetSend("look")
-    Pick_() {
-        r := lv.GetNext(), id := r ? lv.GetText(r, 7) : ""
-        if (id = "")
-            Done_("Click a friend in the list first.")
-        return id = "" ? "" : [id, RegExReplace(lv.GetText(r, 1), "^\d+\.\s+(\x{25CF} )?")]
-    }
     Gone_() {
-        if (x := Pick_())
-            IniDelete(Ini, "Friends", x[1]), ProfileOpen(x[2] " is off your list.")
+        r := lv.GetNext(), id := r ? lv.GetText(r, 6) : ""
+        if (id = "")
+            return Done_("Click a friend in the list first.")
+        name := RegExReplace(lv.GetText(r, 1), "^\d+\.\s+"), IniDelete(Ini, "Friends", id), ProfileOpen(name " is off your list.")
     }
-    Kick_() {
-        if ((x := Pick_()) && MsgBox("Kick " x[2] " off the leaderboard?", "Chess Player", "YesNo 0x40000 Owner" W.Hwnd) = "Yes")
-            NetSend("kick", x[1], (said) => NetSay(said = "ok" ? x[2] " is off the leaderboard." : NetWhy(said)))
-    }
-    W.OnEvent("Escape", (*) => W.Destroy()), W.Show("w758 h494" at), e.Focus(), SendMessage(0xB1, -1, 0, e), DllCall("SetFocus", "ptr", lv.Hwnd)
+    PageShow(W)
+    if e
+        SendMessage(0xB1, -1, 0, e), DllCall("SetFocus", "ptr", lv.Hwnd)
+    DarkBar(W)
+}
+
+DarkBar(W) {
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", W.Hwnd, "uint", 20, "int*", 1, "uint", 4)
 }
+
+; ---------------------------------------------------------------- how a profile looks
+Pics() => ["White king", "White queen", "White rook", "White bishop", "White knight", "White pawn", "Black king", "Black queen", "Black rook", "Black bishop", "Black knight", "Black pawn"]
+Tints() => [["Green", "1E7A52"], ["Blue", "2F6FDE"], ["Purple", "7A3FD0"], ["Pink", "D8488C"], ["Red", "C83737"], ["Orange", "DD7A22"], ["Gold", "C79A1B"], ["Teal", "17929B"], ["Grey", "6B7486"], ["Night", "2A3350"]]
+Banners() => [["Forest", "0E3B2A", "2FA56F"], ["Ocean", "0C2352", "3C8CE7"], ["Sunset", "5B1A5E", "F2784B"], ["Candy", "7A2A8C", "FF8AC0"], ["Lava", "2B0A0A", "E2471D"], ["Gold", "3B2A05", "E3B23C"], ["Ice", "17405A", "A8E4F5"], ["Midnight", "0B0E1C", "3A4375"]]
+
+Avatar(gr, pic, col, x, y, s) {
+    c := Tints(), dark := pic >= 6
+    GFill(gr, Argb(c[Min(col, c.Length - 1) + 1][2]), x, y, s, s, true)
+    GText(gr, Chr(0x265A + Mod(pic, 6)), x, y - s * 0.02, s, s, dark ? 0xFF14161C : 0xFFFFFFFF, s * 0.68, "Segoe UI Symbol")
+}
+
+BannerDraw(gr, n, W, H) {
+    b := Banners()[Min(n, 7) + 1]
+    Mix(i, at) => Round(Integer("0x" SubStr(b[2], i, 2)) * (1 - at) + Integer("0x" SubStr(b[3], i, 2)) * at)
+    Loop W // 4
+        k := (A_Index - 1) * 4 / W, GFill(gr, 0xFF000000 | Mix(1, k) << 16 | Mix(3, k) << 8 | Mix(5, k), (A_Index - 1) * 4, 0, 5, H)
+    Loop Ceil(W / 20) {
+        i := A_Index
+        for j in [0, 1, 2, 3, 4, 5, 6]
+            if (Mod(i + j, 2) && j * 20 < H)
+                GFill(gr, 0x12FFFFFF, (i - 1) * 20, j * 20, 20, 20)
+    }
+}
+
+FeedText(f) {
+    n := f.n
+    switch f.what {
+        case "joined": return "joined"
+        case "level": return "is now level " n
+        case "rooks": return "had " n " rooks at once"
+        case "fast": return "won in only " n " moves"
+        case "streak": return "won " n " in a row"
+        case "wins": return "has " n " wins now"
+        case "crown": return "won the week"
+    }
+    return "did something"
+}
+
+; ---------------------------------------------------------------- somebody's profile
+PersonOpen(id, *) {
+    global PerWin
+    s := ""
+    for x in Net.list
+        if (x.id = id)
+            s := x
+    if !s
+        return
+    T := Ui.T, mine := id = Net.id, x := Net.info.Has(id) ? Net.info[id] : {pic: 0, col: 0, ban: 0, week: 0, crowns: 0, acc: 0}, d := Net.seen.Has(id) ? Net.seen[id] : ""
+    W := PageStart("person", 560, 526), PerWin := W, W.BackColor := T.bg, W.id := id, WW := 560
+    top := W.AddPicture("x0 y0 w560 h118"), bg := GBegin(WW, 118, W.z), gr := bg[2], BannerDraw(gr, x.ban, WW, 118), GFill(gr, 0x66000000, 0, 84, WW, 34)
+    GFill(gr, Argb(T.bg), 17, 17, 84, 84, true), Avatar(gr, x.pic, x.col, 21, 21, 76), GText(gr, s.name, 116, 22, 420, 38, 0xFFFFFFFF, 28, , 0, 1)
+    GText(gr, "Level " LevelOf(s.xp) "  " Chr(0xB7) "  " TitleOf(LevelOf(s.xp)) (x.crowns ? "  " Chr(0xB7) "  " Chr(0x265B) " " x.crowns (x.crowns = 1 ? " week won" : " weeks won") : ""), 116, 88, 300, 24, 0xFFFFFFFF, 14, "Segoe UI Symbol", 0, 1)
+    GText(gr, s.playing ? "playing now" : "seen " (s.ago < 90 ? "just now" : Ago(s.ago) " ago"), 400, 88, 144, 24, s.playing ? 0xFF7CFFC0 : 0xFFD6DAE4, 12, , 2, 1), GEnd(top, bg)
+    W.SetFont("s10 Italic c" T.txt, "Segoe UI"), W.AddText("x20 y128 w520 h20 +0x80", !IsObject(d) ? "Getting the profile..." : d.bio != "" ? d.bio : mine ? "No bio yet. Press EDIT PROFILE to write one." : "No bio yet.")
+    W.SetFont("s9 Norm c" T.dim), more := ""
+    if IsObject(d) {
+        for n in StrSplit(d.badges, ",")
+            if (n != "" && n < AwardList().Length)
+                more .= Chr(0x2605) " " AwardList()[n + 1][2] "    "
+        W.SetFont("s9 Bold cFFC93C", "Segoe UI Symbol"), W.AddText("x20 y150 w520 h18 +0x80", more), W.SetFont("s9 Norm c" T.dim, "Segoe UI")
+        W.AddText("x20 y170 w520 h18", (d.style != "" ? "Plays mostly " d.style "  " Chr(0xB7) "  " : "") "joined " (d.days < 1 ? "today" : d.days " day" (d.days = 1 ? "" : "s") " ago") (d.chess != "" ? "  " Chr(0xB7) "  chess.com: " d.chess : ""))
+    }
+    ; head to head
+    me := ""
+    for y in Net.list
+        if y.me
+            me := y
+    rows := [["LEVEL", LevelOf(s.xp), me ? LevelOf(me.xp) : 0, 1], ["WINS", s.w, me ? me.w : 0, 1], ["WIN RATE", WinRate(s), me ? WinRate(me) : 0, 1], ["BEST STREAK", s.run, me ? me.run : 0, 1], ["FASTEST WIN", s.fast, me ? me.fast : 0, -1], ["MOST ROOKS", s.rooks, me ? me.rooks : 0, 1], ["ACHIEVEMENTS", s.got, me ? me.got : 0, 1], ["XP THIS WEEK", x.week, Net.info.Has(Net.id) ? Net.info[Net.id].week : 0, 1]]
+    W.SetFont("s8 Bold c" T.dim, "Segoe UI"), head_ := W.AddText("x20 y198 w250", mine ? "STATS" : "HEAD TO HEAD"), pc := W.AddPicture("x20 y216 w250 h214"), bg := GBegin(250, 214, W.z), gr := bg[2], GFill(gr, Argb(T.card), 0, 0, 250, 214), won := 0, lost := 0
+    if !mine
+        GText(gr, "YOU", 6, 4, 60, 18, Argb(T.dim), 10), GText(gr, StrUpper(s.name), 164, 4, 84, 18, Argb(T.dim), 10)
+    Show_(what, v) => what = "WIN RATE" ? v "%" : what = "FASTEST WIN" ? (v ? v " mv" : "-") : v
+    for i, r in rows {
+        y := (mine ? 6 : 22) + (i - 1) * (mine ? 25 : 23.5)
+        a := r[3], b := r[2], win := a = b ? 0 : r[4] = 1 ? (a > b ? 1 : -1) : !a ? -1 : !b ? 1 : a < b ? 1 : -1
+        won += win = 1, lost += win = -1, GText(gr, r[1], mine ? 12 : 66, y, mine ? 130 : 100, 22, Argb(T.dim), 11, , mine ? 0 : 1, 1)
+        if mine
+            GText(gr, String(Show_(r[1], b)), 140, y, 98, 22, Argb(T.txt), 14, , 2, 1)
+        else
+            GText(gr, String(Show_(r[1], a)), 6, y, 60, 22, Argb(win = 1 ? T.acc : T.txt), 14), GText(gr, String(Show_(r[1], b)), 172, y, 68, 22, Argb(win = -1 ? T.acc : T.txt), 14)
+    }
+    GEnd(pc, bg)
+    if !mine
+        head_.Value := "HEAD TO HEAD   " (won > lost ? "you lead " won "-" lost : won < lost ? "they lead " lost "-" won : "even, " won "-" lost)
+    W.SetFont("s8 Bold c" T.dim), W.AddText("x290 y198 w250", "LAST GAMES AGAINST BOTS")
+    if IsObject(d) {
+        for i, g in d.games {
+            y := 216 + (i - 1) * 43, W.AddText(Format("x290 y{} w250 h39 Background{}", y, T.card))
+            W.SetFont("s10 Bold c" (g.res = "Wins" ? "4DF0A0" : g.res = "Losses" ? "FF6B6B" : T.txt)), W.AddText(Format("x300 y{} w160 h18 BackgroundTrans", y + 3), (g.res = "Wins" ? "Won" : g.res = "Losses" ? "Lost" : "Draw") " in " (g.moves.Length + 1) // 2 " moves")
+            W.SetFont("s8 Norm c" T.dim), W.AddText(Format("x300 y{} w160 h15 BackgroundTrans", y + 21), g.style "  " Chr(0xB7) "  " Ago(g.ago) (g.ago < 90 ? "" : " ago"))
+            W.SetFont("s9 Bold c" T.txt), c := W.AddText(Format("x468 y{} w64 h27 Center +0x200 Background{}", y + 6, T.btn), "WATCH"), c.OnEvent("Click", Watch_.Bind(g))
+        }
+        if !d.games.Length
+            W.SetFont("s10 Norm c" T.dim), W.AddText("x290 y220 w250", "None yet. They show up after the next game.")
+    }
+    Watch_(g, *) {
+        global LastG := {start: StartBoard(), first: "w", my: g.my, flip: g.my = "b", fen: "", moves: g.moves, res: g.res, style: g.style, vals: [], best: [], busy: false, slot: 0, at: "", guest: s.name}
+        LastOpen()
+    }
+    Btn(x, wide, label, fn, col := "", fg := "") => (W.SetFont("s10 Bold c" (fg = "" ? T.txt : fg), "Segoe UI"), c := W.AddText(Format("x{} y446 w{} h34 Center +0x200 Background{}", x, wide, col = "" ? T.btn : col), label), c.OnEvent("Click", fn), c)
+    if mine
+        Btn(20, 520, "EDIT PROFILE", (*) => EditOpen())
+    else {
+        Btn(20, Net.owner ? 250 : 520, "PLAY ON CHESS.COM", (*) => Play_(), "1E7A52", "FFFFFF")
+        if Net.owner
+            Btn(280, 125, "KICK", (*) => MsgBox("Kick " s.name " off the leaderboard? They can't log in again.", "Chess Player", "YesNo 0x40000 Owner" Ui.Hwnd) = "Yes" ? (NetSend("kick", id), NavGo("profile")) : 0), Btn(415, 125, "NEW PASSWORD", (*) => NewPass_())
+    }
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), line := W.AddText("x20 y488 w520 h34", mine ? "This is what others see." : "PLAY asks them and opens chess.com. Your chess player stays off for that game.")
+    Play_() {
+        if !x.acc
+            return line.Value := s.name " has no login yet, so I can't ask them."
+        NetSend("play", id, , (said) => said != "ok" ? NetSay(NetWhy(said)) : 0), FriendGame(s.name, IsObject(d) ? d.chess : "")
+        line.Value := "Asked " s.name ". They get a popup within two minutes if their chess player is open."
+    }
+    NewPass_() {
+        if (!x.acc || MsgBox("Give " s.name " a new password? The old one stops working and they get logged out.", "Chess Player", "YesNo 0x40000 Owner" Ui.Hwnd) != "Yes")
+            return
+        p := Secret_(5), NetSend("reset", id "`n" PassHash(s.name, p), , (said) => said = "ok" ? (A_Clipboard := p, MsgBox("New password for " s.name ": " p "`n`nIt's copied, so you can send it to them. They can change it in EDIT PROFILE.", "Chess Player", 0x40000)) : NetSay(NetWhy(said)))
+    }
+    PageShow(W)
+    if (!IsObject(d) || A_TickCount - d.at > 60000)
+        NetSend("profile", id, , (said) => said = "ok" && PerIs(id) ? PersonOpen(id) : 0)
+}
+PerIs(id) {
+    try return WinExist("ahk_id " PerWin.Hwnd) && PerWin.id = id
+    return false
+}
+
+; ---------------------------------------------------------------- logging in
+; The password itself never leaves this PC. What's sent is 200,000 rounds of PBKDF2 over it, with the login name as the salt.
+PassHash(user, pass) {
+    salt := "chess-player|" StrLower(user), a := Buffer(StrPut(pass, "UTF-8")), StrPut(pass, a, "UTF-8"), b := Buffer(StrPut(salt, "UTF-8")), StrPut(salt, b, "UTF-8"), out := Buffer(32), s := ""
+    if DllCall("bcrypt\BCryptDeriveKeyPBKDF2", "ptr", 0xB1, "ptr", a, "uint", a.Size - 1, "ptr", b, "uint", b.Size - 1, "int64", 200000, "ptr", out, "uint", 32, "uint", 0, "uint")
+        throw Error("Windows couldn't scramble the password")
+    Loop 32
+        s .= Format("{:02x}", NumGet(out, A_Index - 1, "uchar"))
+    return s
+}
+Secret_(bytes) {
+    b := Buffer(bytes), s := ""
+    if DllCall("bcrypt\BCryptGenRandom", "ptr", 0, "ptr", b, "uint", bytes, "uint", 2)
+        throw Error("Windows couldn't make a random key")
+    Loop bytes
+        s .= Format("{:02x}", NumGet(b, A_Index - 1, "uchar"))
+    return s
+}
+NetIn() => BoardAt != "" && Net.user != "" && Net.state = "member"
+
+LoginOpen(*) {
+    global LogWin
+    T := Ui.T, W := PageStart("login", 340, 356), LogWin := W, W.BackColor := T.bg, busy := false
+    W.SetFont("s15 Bold c" T.txt, "Segoe UI"), W.AddText("x24 y18 w292", "Your chess profile")
+    W.SetFont("s8 Bold c" T.dim), W.AddText("x24 y58 w292", "USERNAME"), W.AddText("x24 y118 w292", "PASSWORD")
+    W.SetFont("s12 Norm c" T.txt), u := W.AddEdit("x24 y76 w292 h30 -E0x200 Limit16 Background" T.card, IniRead(Ini, "Online", "LastUser", "")), p := W.AddEdit("x24 y136 w292 h30 -E0x200 Limit64 Password Background" T.card)
+    W.SetFont("s10 Bold cFFFFFF"), a := W.AddText("x24 y184 w141 h36 Center +0x200 Background1E7A52", "LOG IN"), a.OnEvent("Click", (*) => Go_("login"))
+    W.SetFont("s10 Bold c" T.txt), b := W.AddText("x175 y184 w141 h36 Center +0x200 Background" T.btn, "SIGN UP"), b.OnEvent("Click", (*) => Go_("signup"))
+    W.SetFont("s9 Norm c" T.dim), line := W.AddText("x24 y232 w292 h116", "New here? Pick a name and a password and press SIGN UP. Use a password you don't use anywhere else.`n`nEveryone who plays can see your name, stats and last games against bots. Forgot your password? Ask the owner for a new one.")
+    enter := W.AddButton("x-100 y-100 w10 h10 Default", "ok"), enter.OnEvent("Click", (*) => Go_("login"))
+    Say_(txt) => line.Value := txt
+    Go_(how) {
+        if busy
+            return
+        name := Trim(u.Value), pass := p.Value
+        if !(name ~= "^[A-Za-z0-9_]{3,16}$")
+            return Say_("Usernames are 3 to 16 letters, numbers or _.")
+        if (StrLen(pass) < (how = "signup" ? 6 : 1))
+            return Say_(how = "signup" ? "Pick a password with at least 6 characters." : "Type your password.")
+        busy := true, Say_(how = "login" ? "Logging in..." : "Making your profile...")
+        if (Net.key = "")
+            Net.key := Secret_(16), IniWrite(Net.key, Ini, "Online", "Key")
+        NetSend(how, name "`n" PassHash(name, pass) (how = "signup" ? "`n" NetStats() : ""), (said) => Said_(how, name, said))
+    }
+    Said_(how, name, said) {
+        busy := false
+        if (said != "ok" || !NetIn()) {
+            try Say_(Net.state = "no" ? "This account was kicked by the owner." : NetWhy(said))
+            return
+        }
+        IniWrite(Net.user, Ini, "Online", "LastUser"), Net.codes := false, Net.view := "board"
+        NetPush(), ProfileOpen(how = "signup" ? "Welcome, " Net.user "! Press EDIT PROFILE to make it yours." : "Welcome back, " Net.user ".")
+    }
+    PageShow(W), (u.Value = "" ? u : p).Focus()
+}
+
+NetLogout() {
+    NetSend("logout", , (said) => 0)
+    NetForget(), ProfileOpen("Logged out. Your stats stay on this PC.")
+}
+; This PC isn't anybody any more. The key goes too: the next login makes a new one.
+NetForget() {
+    IniWrite("", Ini, "Online", "State"), IniWrite("", Ini, "Online", "User"), IniWrite("0", Ini, "Online", "Owner"), IniWrite("", Ini, "Online", "Key")
+    Net.user := "", Net.state := "", Net.owner := false, Net.key := "", Net.id := "", Net.list := [], Net.feed := [], Net.info := Map(), Net.seen := Map(), Net.likes := "", Net.queue := []
+    try PerWin.Destroy()
+    try EdWin.Destroy()
+}
+
+; The account's numbers, when they're ahead of this PC's (played somewhere else). swap = this PC was someone else: take them all.
+NetTake(s, swap := false) {
+    m := MyStats(), did := false
+    for k, at in Map("w", ["Stats", "Wins"], "l", ["Stats", "Losses"], "d", ["Stats", "Draws"], "run", ["Stats", "Best"], "xp", ["Profile", "XP"], "rooks", ["Records", "r"], "fast", ["Records", "Fast"])
+        if (swap ? s.%k% != m.%k% : k = "fast" ? s.fast && (!m.fast || s.fast < m.fast) : s.%k% > m.%k%)
+            IniWrite(s.%k%, Ini, at[1], at[2]), did := true
+    if swap
+        IniWrite(0, Ini, "Stats", "Streak")
+    if did
+        UiStats(), LevelShow(), CountShow()
+}
+
+; ---------------------------------------------------------------- changing your profile
+EditOpen(*) {
+    if Net.seen.Has(Net.id)
+        return EditShow(Net.seen[Net.id])
+    NetSay("Getting your profile..."), NetSend("profile", Net.id, (said) => said = "ok" && Net.seen.Has(Net.id) ? EditShow(Net.seen[Net.id]) : NetSay(NetWhy(said)))
+}
+EditShow(d) {
+    global EdWin
+    T := Ui.T, W := PageStart("edit", 400, 476), EdWin := W, W.BackColor := T.bg
+    show := W.AddPicture("x0 y0 w400 h96")
+    Lab(x, y, txt, wide := 120) => (W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText(Format("x{} y{} w{}", x, y, wide), txt), W.SetFont("s10 Norm c000000"))
+    Drop_(x, y, wide, items, now) => W.AddDropDownList(Format("x{} y{} w{} Choose{}", x, y, wide, Min(now + 1, items.Length)), items)
+    tn := [], bn := []
+    for x in Tints()
+        tn.Push(x[1])
+    for x in Banners()
+        bn.Push(x[1])
+    Lab(20, 108, "PICTURE"), a := Drop_(20, 126, 140, Pics(), d.pic), Lab(170, 108, "COLOUR"), b := Drop_(170, 126, 100, tn, d.col), Lab(280, 108, "BANNER"), c := Drop_(280, 126, 100, bn, d.ban)
+    for x in [a, b, c]
+        x.OnEvent("Change", (*) => Draw_())
+    ids := [""], names := ["(none)"], had := StrSplit(d.badges, ","), pick := []
+    for i, x in AwardList()
+        if (IniRead(Ini, "Awards", x[1], "") != "" || HasValue(had, String(i - 1)))
+            ids.Push(i - 1), names.Push(x[2])
+    Lab(20, 162, "BADGES TO SHOW OFF", 200)
+    Loop 3 {
+        now := 0
+        for i, id in ids
+            if (id != "" && had.Length >= A_Index && String(id) = had[A_Index])
+                now := i - 1
+        pick.Push(Drop_(20 + (A_Index - 1) * 121, 180, 118, names, now))
+    }
+    Lab(20, 216, "BIO"), W.SetFont("s10 Norm c" T.txt), bio := W.AddEdit("x20 y234 w360 h26 -E0x200 Limit80 Background" T.card, d.bio)
+    Lab(20, 270, "YOUR CHESS.COM NAME, SO FRIENDS CAN FIND YOU", 340), W.SetFont("s10 Norm c" T.txt), ch := W.AddEdit("x20 y288 w360 h26 -E0x200 Limit25 Background" T.card, d.chess)
+    W.SetFont("s10 Bold cFFFFFF"), ok := W.AddText("x20 y326 w360 h34 Center +0x200 Background1E7A52", "SAVE"), ok.OnEvent("Click", (*) => Save_())
+    W.SetFont("s9 Norm c" T.dim), line := W.AddText("x20 y366 w360 h20", "")
+    Lab(20, 392, "OLD PASSWORD"), Lab(150, 392, "NEW PASSWORD"), W.SetFont("s10 Norm c" T.txt), p1 := W.AddEdit("x20 y410 w120 h26 -E0x200 Password Limit64 Background" T.card), p2 := W.AddEdit("x150 y410 w120 h26 -E0x200 Password Limit64 Background" T.card)
+    W.SetFont("s9 Bold c" T.txt), x := W.AddText("x280 y410 w100 h26 Center +0x200 Background" T.btn, "CHANGE"), x.OnEvent("Click", (*) => Pass_())
+    if !Net.owner
+        W.SetFont("s9 Norm c" T.dim), x := W.AddText("x20 y448 w360 h20", "Delete my account"), x.OnEvent("Click", (*) => Leave_())
+    Say_(txt) {
+        try line.Value := txt
+    }
+    Draw_() {
+        bg := GBegin(400, 96, W.z), gr := bg[2], BannerDraw(gr, c.Value - 1, 400, 96), GFill(gr, Argb(T.bg), 16, 12, 72, 72, true), Avatar(gr, a.Value - 1, b.Value - 1, 20, 16, 64), GText(gr, Net.user, 100, 20, 290, 34, 0xFFFFFFFF, 24, , 0, 1), GText(gr, TitleOf(LevelOf(XpNow())), 101, 54, 290, 20, 0xFFFFFFFF, 13, , 0, 1), GEnd(show, bg)
+    }
+    Save_() {
+        name := Trim(ch.Value), bad := "", list := ""
+        if !(name ~= "^[A-Za-z0-9_\-]{0,25}$")
+            return Say_("Just the chess.com name, not a link.")
+        for x in pick
+            if (x.Value > 1 && !InStr("," list ",", "," ids[x.Value] ","))
+                list .= (list = "" ? "" : ",") ids[x.Value]
+        Say_("Saving..."), NetSend("edit", (a.Value - 1) "|" (b.Value - 1) "|" (c.Value - 1) "`n" list "`n" name "`n" StrReplace(StrReplace(bio.Value, "|", " "), "`n", " "), Saved_)
+    }
+    Saved_(said) {
+        if (said != "ok")
+            return Say_(NetWhy(said))
+        try Net.seen.Delete(Net.id)
+        NetSend("profile", Net.id, (said) => PerIs(Net.id) ? PersonOpen(Net.id) : 0)
+        if (Ui.page = "edit")
+            PersonOpen(Net.id)
+    }
+    Pass_() {
+        if (StrLen(p2.Value) < 6)
+            return Say_("The new password needs at least 6 characters.")
+        Say_("Changing it..."), NetSend("pass", PassHash(Net.user, p1.Value) "`n" PassHash(Net.user, p2.Value), (said) => (said = "ok" ? (p1.Value := "", p2.Value := "") : 0, Say_(said = "ok" ? "Password changed. Other PCs got logged out." : said = "wrong" ? "The old password isn't right." : NetWhy(said))))
+    }
+    Leave_() {
+        if (MsgBox("Delete your account? Your profile, your spot on the leaderboard and your crowns are gone for good. The stats on this PC stay.", "Chess Player", "YesNo 0x40000 Default2 Owner" Ui.Hwnd) = "Yes")
+            NetSend("leave", , (said) => said = "ok" ? (NetForget(), ProfileOpen("Your account is deleted.")) : Say_(NetWhy(said)))
+    }
+    PageShow(W), Draw_(), DllCall("SetFocus", "ptr", ok.Hwnd)
+}
+
+; ---------------------------------------------------------------- playing a friend: just the two of you
+; Opens chess.com and turns me off. No moves and no hints until the person says that game is over.
+FriendGame(name, chess := "") {
+    Gm.friend := ""
+    if (Gm.running || Gm.loop)
+        ToggleRun()
+    Gm.friend := name, Say("Friend game with " name ": your chess player is off. Good luck!")
+    try Run("https://www.chess.com/" (chess ~= "^[A-Za-z0-9_\-]{1,25}$" ? "member/" chess : "friends"))
+}
+; Said when somebody presses START or HINT. The second press within 6 seconds means the friend game is over.
+FriendOn() {
+    static asked := 0
+    if (!Gm.HasProp("friend") || Gm.friend = "")
+        return false
+    if (A_TickCount - asked < 6000) {
+        Gm.friend := "", asked := 0, Say("Friend game over. Ready for bots again.")
+        return true
+    }
+    asked := A_TickCount, Say("You're playing " Gm.friend ", so I'm off. Game over? Press it again.")
+    return true
+}
+
+; Somebody wants to play.
+InviteShow() {
+    if (Net.win || Upd.win || !Net.inv.Length)
+        return
+    v := Net.inv.RemoveAt(1), T := Ui.T, W := 340, H := 146
+    g := Net.win := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Invite", Min(1.25, Ui.z)), g.BackColor := T.card
+    g.AddText(Format("x0 y0 w{} h3 Background{}", W, T.acc))
+    g.SetFont("s12 Bold c" T.txt, "Segoe UI"), g.AddText(Format("x18 y16 w{} h24 +0x80", W - 36), v.name " wants to play you")
+    g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y44 w{} h36", W - 36), "On chess.com, just you two. Your chess player turns off for that game.")
+    g.SetFont("s10 Bold cFFFFFF"), yes := g.AddText(Format("x18 y{} w148 h34 Center +0x200 Background1E7A52", H - 50), "Play")
+    g.SetFont("c" T.txt), no := g.AddText(Format("x174 y{} w148 h34 Center +0x200 Background{}", H - 50, T.btn), "Not now")
+    yes.OnEvent("Click", (*) => (g.Destroy(), Net.win := "", FriendGame(v.name, v.chess), SetTimer(InviteShow, -400))), no.OnEvent("Click", (*) => (g.Destroy(), Net.win := "", SetTimer(InviteShow, -400)))
+    W := Round(W * g.z), H := Round(H * g.z), at := UpdateSpot(W, H), DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g), NetSend("seen")
+}
+
+; ---------------------------------------------------------------- the live leaderboard
+; Only for people who logged in. What's sent: their name, stats, profile and finished games against bots.
+; The key says which PC I am. It's made here, stays in the ini file, and is never shown to anybody.
+NetStats() {
+    s := MyStats()
+    return s.xp "|" s.w "|" s.l "|" s.d "|" Min(s.run, s.w) "|" s.fast "|" Min(s.rooks, 10) "|" s.got "|" (Gm.running ? 1 : 0) "|" s.name
+}
+
+NetPush() {
+    if (Net.state = "member" || Net.state = "waiting")
+        Net.pushed := A_TickCount, Net.playing := Gm.running, NetSend("push", NetStats())
+}
+
+; A finished game, so friends can watch it.
+NetGame(g) {
+    if (!NetIn() || !(g.res ~= "^(Wins|Losses|Draws)$") || g.fen != "" || g.first != "w" || Together(g.start, "") != Together(StartBoard(), "") || g.moves.Length > 460)
+        return
+    top := 0, fav := ""
+    for name in WinStyles
+        if ((n := StyleCount(name, "Wins")) > top)
+            top := n, fav := name
+    NetSend("game", g.res "|" SubStr(RegExReplace(g.style, "[^A-Za-z :]"), 1, 40) "|" g.my "|" Together(g.moves) "`n" fav)
+}
+
+; Best first: by XP, or by the XP of this week.
+NetRanked(week := false) {
+    out := []
+    Val_(s) => week ? (Net.info.Has(s.id) ? Net.info[s.id].week : 0) : s.xp
+    for s in Net.list {
+        if (week && !Val_(s))
+            continue
+        at := 1
+        while (at <= out.Length && Val_(out[at]) >= Val_(s))
+            at++
+        out.InsertAt(at, s)
+    }
+    return out
+}
+
+; One at a time, without holding up the game. The newest of each kind is enough.
+NetSend(op, arg := "", done := "", then := "") {
+    if (BoardAt = "" || Net.key = "")
+        return
+    done := then ? then : done
+    if Net.req {
+        for i, x in Net.queue
+            if (x[1] = op && (op = "push" || op = "look"))
+                return x[2] := arg
+        if (Net.queue.Length < 20)
+            Net.queue.Push([op, arg, done])
+        return
+    }
+    since := A_TickCount, Net.looked := A_TickCount, key := Net.key
+    try {
+        r := Net.req := ComObject("WinHttp.WinHttpRequest.5.1"), r.Open("POST", BoardAt, true)
+        r.SetRequestHeader("Content-Type", "text/plain; charset=utf-8"), r.Send(op "`n" Net.key "`n" arg)
+    } catch
+        return Done_("")
+    SetTimer Wait_, 150
+    Wait_() {
+        try here := r.WaitForResponse(0)
+        catch
+            here := -2
+        if (!here && A_TickCount - since < 40000)
+            return
+        SetTimer Wait_, 0
+        txt := ""
+        try txt := here && here != -2 && r.Status = 200 ? r.ResponseText : ""
+        if !here
+            try r.Abort()
+        Done_(txt)
+    }
+    Done_(txt) {
+        Net.req := "", said := key = Net.key ? NetHeard(txt, op) : txt ~= "^ok\|" ? "ok" : "offline"   ; logged out meanwhile: nothing to take in
+        if done
+            try done(said)
+            catch as e
+                Note("Online: " e.Message " line " e.Line)
+        if (Net.queue.Length && !Net.req)
+            x := Net.queue.RemoveAt(1), NetSend(x[1], x[2], x[3])
+    }
+}
+
+; Takes in an answer. Gives back "ok", or what went wrong.
+NetHeard(txt, op := "") {
+    l := StrSplit(Trim(txt, "`r`n "), "`n", "`r"), h := l.Length ? StrSplit(l[1], "|") : [""]
+    if (h[1] != "ok" || h.Length != 4 || !(h[2] ~= "^(member|waiting|none|no)$")) {
+        said := h[1] ~= "^(closed|full|bad|name|rude|taken|wrong|locked)$" ? h[1] : "offline"
+        Net.bad := said = "offline" ? said : "", NetShow()
+        return said
+    }
+    was := Net.state, boss := Net.owner, who := Net.user, Net.bad := "", Net.state := h[2] = "none" ? "" : h[2], Net.open := h[3] = "1", Net.owner := h[4] = "1", Net.list := [], Net.wait := [], Net.info := Map(), Net.heard := A_TickCount, Net.user := "", feed := [], inv := [], d := "", mine := ""
+    for x in l {
+        p := StrSplit(x, "|")
+        switch p[1] {
+            case "A":
+                if (p.Length = 2 && p[2] ~= "^[A-Za-z0-9_]{3,16}$")
+                    Net.user := p[2]
+            case "W":
+                if (p.Length = 3 && p[2] ~= "^[0-9a-f]{12}$")
+                    Net.wait.Push({id: p[2], name: CleanName(p[3])})
+            case "P":
+                if (p.Length != 14 || Net.list.Length >= 250 || !(p[2] ~= "^[0-9a-f]{12}$") || !AllNumbers(p, 3, 13))
+                    continue
+                s := {id: p[2], me: p[3] = "1", xp: Number(p[4]), w: Number(p[5]), l: Number(p[6]), d: Number(p[7]), run: Number(p[8]), fast: Number(p[9]), rooks: Number(p[10]), got: Number(p[11]), playing: p[12] = "1", ago: Number(p[13]), name: CleanName(p[14])}
+                Net.list.Push(s)
+                if s.me
+                    mine := s, Net.id := s.id
+            case "X":
+                if (p.Length = 8 && AllNumbers(p, 3, 8))
+                    Net.info[p[2]] := {pic: Min(11, Number(p[3])), col: Min(9, Number(p[4])), ban: Min(7, Number(p[5])), week: Number(p[6]), crowns: Number(p[7]), acc: Number(p[8])}
+            case "F":
+                if (p.Length = 11 && AllNumbers(p, 2, 3) && AllNumbers(p, 7, 10) && feed.Length < 40)
+                    feed.Push({no: p[2], ago: Number(p[3]), who: p[4], name: CleanName(p[5]), what: p[6], n: Number(p[7]), gg: Number(p[8]), crown: Number(p[9]), did: Number(p[10]), by: SubStr(p[11], 1, 200)})
+            case "I":
+                if (p.Length = 5)
+                    inv.Push({name: CleanName(p[3]), chess: p[4] ~= "^[A-Za-z0-9_\-]{1,25}$" ? p[4] : ""})
+            case "D":
+                if (p.Length = 11 && AllNumbers(p, 3, 7))
+                    d := {id: p[2], pic: Min(11, Number(p[3])), col: Min(9, Number(p[4])), ban: Min(7, Number(p[5])), crowns: Number(p[6]), days: Number(p[7]), style: RegExReplace(p[8], "[^A-Za-z ]"), chess: p[9] ~= "^[A-Za-z0-9_\-]{1,25}$" ? p[9] : "", badges: p[10] ~= "^[\d,]*$" ? p[10] : "", bio: SubStr(RegExReplace(p[11], "[\x00-\x1F]"), 1, 80), games: [], at: A_TickCount}
+            case "G":
+                if (d && p.Length = 6 && p[2] ~= "^\d+$" && p[6] ~= "^([a-h][1-8][a-h][1-8][nbrq]?)( [a-h][1-8][a-h][1-8][nbrq]?)*$" && p[5] ~= "^[wb]$" && d.games.Length < 5)
+                    d.games.Push({ago: Number(p[2]), res: p[3], style: RegExReplace(p[4], "[^A-Za-z :]"), my: p[5], moves: StrSplit(p[6], " ")})
+        }
+    }
+    if d
+        Net.seen[d.id] := d
+    if (mine && op = "login")
+        last := IniRead(Ini, "Online", "LastUser", ""), NetTake(mine, last != "" && last != Net.user)
+    else if (mine && op = "push")
+        NetTake(mine)
+    Net.feed := feed
+    for v in inv
+        Net.inv.Push(v)
+    NetLikes()
+    if (Net.owner != boss)
+        IniWrite(Net.owner ? 1 : 0, Ini, "Online", "Owner")
+    if (Net.user != who)
+        IniWrite(Net.user, Ini, "Online", "User")
+    if (Net.state != was)
+        IniWrite(Net.state, Ini, "Online", "State")
+    if ((Net.owner != boss || Net.user != who || Net.state != was) && ProOpen() && !(op ~= "^(login|signup|logout|leave)$"))
+        SetTimer(ProfileOpen.Bind(""), -10)                     ; other buttons now
+    NetShow()
+    if Net.inv.Length
+        SetTimer InviteShow, -300
+    return "ok"
+}
+AllNumbers(p, a, b) {
+    Loop b - a + 1
+        if !(p[a + A_Index - 1] ~= "^\d{1,10}$")
+            return false
+    return true
+}
+
+; Somebody sent a GG or a crown for something of mine since last time.
+NetLikes() {
+    now := Map(), first := !IsObject(Net.likes), new := []
+    for f in Net.feed
+        if (f.who = Net.id) {
+            now[f.no] := f.gg + f.crown
+            if (!first && f.gg + f.crown > (Net.likes.Has(f.no) ? Net.likes[f.no] : 0))
+                by := StrSplit(f.by, ","), new.Push(["net", (by.Length ? by[by.Length] : "Someone") (f.crown > f.gg ? " gave you a crown" : " says GG"), "You " StrReplace(StrReplace(StrReplace(FeedText(f), "is now", "are now"), "has ", "have "), "did something", "")])
+        }
+    Net.likes := now
+    if new.Length
+        AwardShow(new, "YOUR FRIENDS")
+}
+
+ProOpen() {
+    try return IsObject(ProWin) && WinExist("ahk_id " ProWin.Hwnd)
+    return false
+}
+NetShow() {
+    if ProOpen()
+        try ProWin.fill()
+}
+
+; Every few seconds. Asks for news when somebody is looking, and now and then for invites and GGs.
+NetTick() {
+    if (BoardAt = "" || Net.key = "" || Net.state = "" || Net.state = "no" || Net.req)
+        return
+    if (Net.state = "member" && (Gm.running != Net.playing && A_TickCount - Net.pushed > 20000 || Gm.running && A_TickCount - Net.pushed > 300000))
+        return NetPush()
+    gap := A_TickCount - Net.looked
+    if (gap > (ProOpen() ? 60000 : 120000) && (ProOpen() || Net.user != "" || Net.owner))
+        NetSend("look")
+}
+
+NetWhy(said) {
+    static why := Map("closed", "New sign-ups are off right now. Ask the owner.", "full", "Too many new people today. Try again tomorrow.", "bad", "That didn't work. Try again.", "name", "Usernames are 3 to 16 letters, numbers or _.", "rude", "Not that one. Keep it friendly.", "taken", "Someone already has that name. Pick another one, or press LOG IN if it's yours.", "wrong", "That name or password isn't right.", "locked", "Too many wrong tries. Wait 15 minutes.")
+    return why.Has(said) ? why[said] : "Can't reach the leaderboard. Are you online?"
+}
+NetSay(txt) {
+    if ProOpen()
+        try ProWin.say(txt)
+}
+
+; "now", "5m", "3h", "2d"
+Ago(s) => s < 90 ? "now" : s < 3600 ? s // 60 "m" : s < 86400 ? s // 3600 "h" : s // 86400 "d"
 
 ; Wins go up, losses go down, a day per bar.
 DayGraph(gr, W, H, T) {
@@ -3920,7 +4970,7 @@ DayGraph(gr, W, H, T) {
 
 ; A picture of my stats, saved and put on the clipboard.
 CardDraw() {
-    LoadLast(), T := Ui.T, s := MyStats(), l := LevelOf(s.xp), W := 900, H := 480, bg := GBegin(W, H), gr := bg[2], g := LastG, b := StartBoard()
+    GuestGone(), LoadLast(), T := Ui.T, s := MyStats(), l := LevelOf(s.xp), W := 900, H := 480, bg := GBegin(W, H), gr := bg[2], g := LastG, b := StartBoard()
     GFill(gr, Argb(T.bg), 0, 0, W, H), GFill(gr, Argb(T.acc), 0, 0, W, 6)
     GText(gr, s.name, 36, 30, 480, 50, Argb(T.txt), 36, , 0)
     GText(gr, "Level " l "  " Chr(0xB7) "  " TitleOf(l), 38, 80, 480, 30, Argb(T.acc), 20, , 0)
@@ -3951,165 +5001,6 @@ CardSave() {
         return "Couldn't make the picture (" bad ")."
     return ClipFile(file) ? "Card copied. Press Ctrl+V in Discord to send it." : "Card saved in the Chess Cards folder."
 }
-
-; ---------------------------------------------------------------- the live leaderboard
-; Only for people who pressed JOIN, and only once the owner said yes. What's sent: the name they typed and their stats.
-; The key says who I am over there. It's made here, stays in the ini file, and is never shown to anybody.
-NetStats() {
-    s := MyStats()
-    return s.xp "|" s.w "|" s.l "|" s.d "|" s.run "|" s.fast "|" s.rooks "|" s.got "|" (Gm.running ? 1 : 0) "|" s.name
-}
-
-NetPush() {
-    if (Net.state = "member" || Net.state = "waiting")
-        Net.pushed := A_TickCount, Net.playing := Gm.running, NetSend("push", NetStats())
-}
-
-; One at a time, without holding up the game. The newest of each kind is enough.
-NetSend(op, arg := "", done := "") {
-    if (BoardAt = "" || Net.key = "")
-        return
-    if Net.req {
-        for i, x in Net.queue
-            if (x[1] = op && (op = "push" || op = "look"))
-                return x[2] := arg
-        if (Net.queue.Length < 20)
-            Net.queue.Push([op, arg, done])
-        return
-    }
-    since := A_TickCount, Net.looked := A_TickCount
-    try {
-        r := Net.req := ComObject("WinHttp.WinHttpRequest.5.1"), r.Open("POST", BoardAt, true)
-        r.SetRequestHeader("Content-Type", "text/plain; charset=utf-8"), r.Send(op "`n" Net.key "`n" arg)
-    } catch
-        return Done_("")
-    SetTimer Wait_, 150
-    Wait_() {
-        try here := r.WaitForResponse(0)
-        catch
-            here := -2
-        if (!here && A_TickCount - since < 40000)
-            return
-        SetTimer Wait_, 0
-        txt := ""
-        try txt := here && here != -2 && r.Status = 200 ? r.ResponseText : ""
-        if !here
-            try r.Abort()
-        Done_(txt)
-    }
-    Done_(txt) {
-        Net.req := "", said := NetHeard(txt)
-        if done
-            try done(said)
-        if Net.queue.Length
-            x := Net.queue.RemoveAt(1), NetSend(x[1], x[2], x[3])
-    }
-}
-
-; Takes in an answer. Gives back "ok", or what went wrong: "offline", "closed", "full", "bad".
-NetHeard(txt) {
-    l := StrSplit(Trim(txt, "`r`n "), "`n", "`r"), h := l.Length ? StrSplit(l[1], "|") : [""]
-    if (h[1] != "ok" || h.Length != 4 || !(h[2] ~= "^(member|waiting|none|no)$")) {
-        Net.bad := h[1] ~= "^(closed|full|bad)$" ? h[1] : "offline", NetShow()
-        return Net.bad
-    }
-    was := Net.state, boss := Net.owner, Net.bad := "", Net.state := h[2] = "none" ? "" : h[2], Net.open := h[3] = "1", Net.owner := h[4] = "1", Net.list := [], Net.wait := [], Net.heard := A_TickCount
-    for x in l {
-        p := StrSplit(x, "|")
-        if (p[1] = "W" && p.Length = 3 && p[2] ~= "^[0-9a-f]{12}$")
-            Net.wait.Push({id: p[2], name: CleanName(p[3])})
-        if (p[1] != "P" || p.Length != 14 || Net.list.Length >= 60 || !(p[2] ~= "^[0-9a-f]{12}$"))
-            continue
-        ok := true
-        Loop 11
-            ok := ok && p[A_Index + 2] ~= "^\d{1,10}$"
-        if ok
-            Net.list.Push({id: p[2], me: p[3] = "1", xp: Number(p[4]), w: Number(p[5]), l: Number(p[6]), d: Number(p[7]), run: Number(p[8]), fast: Number(p[9]), rooks: Number(p[10]), got: Number(p[11]), playing: p[12] = "1", ago: Number(p[13]), name: CleanName(p[14])})
-    }
-    if (Net.owner != boss) {
-        IniWrite(Net.owner, Ini, "Online", "Owner")
-        if ProOpen()                                           ; the owner has other buttons
-            SetTimer(ProfileOpen.Bind(""), -10)
-    }
-    if (Net.state != was) {
-        IniWrite(Net.state, Ini, "Online", "State")
-        if (was = "waiting" && Net.state = "member")
-            AwardShow([["net", "You're on the leaderboard!", "Press STATS AND FRIENDS to see it."]], "LIVE LEADERBOARD")
-        Net.codes := false, ProOpen() && WinActive(ProWin.Hwnd) ? SetTimer(ProfileOpen.Bind(""), -10) : 0
-    }
-    NetShow()
-    if Net.wait.Length
-        SetTimer NetAsk, -200
-    return "ok"
-}
-
-ProOpen() {
-    try return IsObject(ProWin) && WinExist("ahk_id " ProWin.Hwnd)
-    return false
-}
-NetShow() {
-    if ProOpen()
-        try ProWin.fill()
-}
-
-; Every few seconds. Asks for news only when somebody is looking, or when there's something to wait for.
-NetTick() {
-    if (BoardAt = "" || Net.key = "" || Net.state = "" || Net.state = "no" || Net.req)
-        return
-    if (Net.state = "member" && (Gm.running != Net.playing && A_TickCount - Net.pushed > 20000 || Gm.running && A_TickCount - Net.pushed > 300000))
-        return NetPush()
-    gap := A_TickCount - Net.looked
-    if (gap > (ProOpen() && Net.state = "member" ? 60000 : 120000) && (ProOpen() || Net.owner || Net.state = "waiting"))
-        NetSend("look")
-}
-
-NetJoin(name) {
-    if (name = "")
-        return "Type your name at the top first, then press JOIN."
-    if (Net.key = "") {
-        b := Buffer(16)
-        if DllCall("bcrypt\BCryptGenRandom", "ptr", 0, "ptr", b, "uint", 16, "uint", 2)
-            return "Couldn't make your key. Try again."
-        Loop 16
-            Net.key .= Format("{:02x}", NumGet(b, A_Index - 1, "uchar"))
-        IniWrite(Net.key, Ini, "Online", "Key")
-    }
-    NetSend("join", NetStats(), (said) => NetSay(said != "ok" ? NetWhy(said) : Net.state = "waiting" ? "Asked! You're on it as soon as the owner says yes." : Net.state = "no" ? "The owner said no to this one." : "You're on the leaderboard."))
-    return "Asking..."
-}
-NetWhy(said) => said = "closed" ? "The leaderboard isn't taking new people right now." : said = "full" ? "The leaderboard is full right now. Try again later." : said = "bad" ? "The leaderboard didn't accept that." : "Can't reach the leaderboard. Are you online?"
-NetSay(txt) {
-    if ProOpen()
-        try ProWin.say(txt)
-}
-
-; The owner's popup: somebody wants to join. Never takes the keyboard, stays off the board.
-NetAsk() {
-    if (Net.win || Upd.win || !Net.owner)
-        return
-    for x in Net.wait
-        if !Net.asked.Has(x.id) {
-            who := x
-            break
-        }
-    if !IsSet(who)
-        return
-    Net.asked[who.id] := 1, T := Ui.T, W := 340, H := 146
-    g := Net.win := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Join"), g.BackColor := T.card
-    g.AddText(Format("x0 y0 w{} h3 Background{}", W, T.acc))
-    g.SetFont("s12 Bold c" T.txt, "Segoe UI"), g.AddText(Format("x18 y16 w{} h24 +0x80", W - 36), who.name " wants to join")
-    g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y44 w{} h36", W - 36), "They'll see everyone on your live leaderboard. Only say yes if you know who it is.")
-    g.SetFont("s10 Bold cFFFFFF"), yes := g.AddText(Format("x18 y{} w148 h34 Center +0x200 Background1E7A52", H - 50), "Yes")
-    g.SetFont("c" T.txt), no := g.AddText(Format("x174 y{} w148 h34 Center +0x200 Background{}", H - 50, T.btn), "No")
-    Answer(op, *) => (Net.win.Destroy(), Net.win := "", NetSend(op, who.id, (said) => said != "ok" ? Net.asked.Delete(who.id) : 0), SetTimer(NetAsk, -400))
-    yes.OnEvent("Click", Answer.Bind("yes")), no.OnEvent("Click", Answer.Bind("no"))
-    at := UpdateSpot(W, H), DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
-    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g), PlayFx("check")
-}
-
-; "now", "5m", "3h", "2d"
-Ago(s) => s < 90 ? "now" : s < 3600 ? s // 60 "m" : s < 86400 ? s // 3600 "h" : s // 86400 "d"
 
 ; ---------------------------------------------------------------- updates
 ; Looks at the start and every minute and a half for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its
@@ -4178,7 +5069,7 @@ UpdateHeard(req) {
 ; The popup. It never takes the keyboard and it stays off the board.
 UpdateAsk(new) {
     T := Ui.T, W := 340, H := new.what = "" ? 128 : 170
-    g := Upd.win := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Update")
+    g := Upd.win := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Update", Min(1.25, Ui.z))
     g.BackColor := T.card
     g.AddText(Format("x0 y0 w{} h3 Background{}", W, T.acc))
     g.SetFont("s12 Bold c" T.txt, "Segoe UI"), g.AddText(Format("x18 y16 w{} h24", W - 36), "New update " new.v " has released")
@@ -4189,19 +5080,20 @@ UpdateAsk(new) {
     yes := g.AddText(Format("x18 y{} w148 h34 Center +0x200 Background1E7A52", H - 50), "Yes")
     g.SetFont("c" T.txt), no := g.AddText(Format("x174 y{} w148 h34 Center +0x200 Background{}", H - 50, T.btn), "No")
     yes.OnEvent("Click", (*) => UpdateAnswer(new, true)), no.OnEvent("Click", (*) => UpdateAnswer(new, false))
-    at := UpdateSpot(W, H)
+    W := Round(W * g.z), H := Round(H * g.z), at := UpdateSpot(W, H)
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
     g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
-    PlayFx("check")
 }
 
 ; On top of the panel, or in a corner if the panel is hidden or on the board. Never where a click of mine could hit it.
 UpdateSpot(W, H, low := false) {
     Free(x, y) => !Brd.w || x >= Brd.x + Brd.w + 8 || x + W <= Brd.x - 8 || y >= Brd.y + Brd.h + 8 || y + H <= Brd.y - 8
-    if Ui.shown {
+    if PanelUp() {
         try {
-            WinGetPos &px, &py, , &ph, Ui.Hwnd
+            WinGetPos &px, &py, &pw, &ph, PanelHwnd()
+            if !Ui.small
+                px += pw - W - 24, py += 0, ph -= 24
             for y in low ? [py + ph - H - 8, py + 260] : [py + 56, py, py + ph - H]
                 if Free(px, y)
                     return [px, y]
@@ -4338,134 +5230,9 @@ Sha256(file) {
 }
 
 ; ---------------------------------------------------------------- settings window
-UiSettings(*) {
-    global UiSet_Win
-    try UiSet_Win.Destroy()
-    T := IsObject(Ui) ? Ui.T : Themes["Dark"]
-    S := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Settings")
-    UiSet_Win := S
-    S.BackColor := T.bg, S.MarginX := 22, S.MarginY := 18
-    S.SetFont("s15 Bold c" T.txt, "Segoe UI")
-    S.AddText("w300", Chr(0x2699) "  Settings")
-    S.SetFont("s8 Norm c" T.dim)
-    S.AddText("xm y+2 w300", "version " ChessVer)
-
-    UiSetLabel(S, T, "THINK TIME PER MOVE (SECONDS)")
-    opts := ["0.5", "1", "2", "3", "5", "8", "12", "20"]
-    dMin := S.AddComboBox("xm w90", opts)
-    dMin.Text := Format("{:g}", ThinkMin / 1000)
-    dMin.OnEvent("Change", (c, *) => UiThinkTyped("ThinkMin", c))
-    dMin.GetPos(, &cy)
-    S.SetFont("s10 Norm c" T.dim, "Segoe UI")
-    S.AddText(Format("x+0 y{} w40 h24 Center +0x200", cy), "to")
-    S.SetFont("s10 Norm c000000", "Segoe UI")
-    dMax := S.AddComboBox(Format("x+0 y{} w90", cy), opts)
-    dMax.Text := Format("{:g}", ThinkMax / 1000)
-    dMax.OnEvent("Change", (c, *) => UiThinkTyped("ThinkMax", c))
-    S.SetFont("s10 Norm c" T.dim, "Segoe UI")
-    S.AddText(Format("x+8 y{} w50 h24 +0x200", cy), "sec")
-    S.SetFont("s10 Norm c000000", "Segoe UI")
-
-    levels := [0, 2, 5, 12, 20], lvN := ["800 Elo", "1000 Elo", "1500 Elo", "2000 Elo", "Max"], ls := 5
-    for i, v in levels
-        ls := Abs(SkillLevel - v) < Abs(SkillLevel - levels[ls]) ? i : ls
-    UiSetLabel(S, T, "STRENGTH (Elo is approximate)")
-    d := S.AddDropDownList("w300 Choose" ls, lvN), d.OnEvent("Change", (c, *) => UiSet("Skill", levels[c.Value]))
-
-    UiSetLabel(S, T, "PLAY STYLE")
-    says := ["Normal (just the best move)", "Aggressive (checks, attacks, sacrifices)", "Troll (silly opening, then the king walks)", "Armies (turns every pawn into one piece)", "Special (speedrun, pacifist, humiliation, random)"], st := 1
-    for i, v in PlayStyles
-        st := v = PlayStyle ? i : st
-    d := S.AddDropDownList("w300 Choose" st, says), d.OnEvent("Change", (c, *) => (UiSet("Style", PlayStyles[c.Value]), Kinds_()))
-
-    S.SetFont("s8 Bold c" T.dim, "Segoe UI"), kl := S.AddText("xm w300 y+16", "WHAT KIND"), S.SetFont("s10 Norm c000000")
-    kd := S.AddDropDownList("w300", ["-"]), kd.OnEvent("Change", (c, *) => UiSet("Kind", c.Value)), d.GetPos(, &dy), kd.GetPos(, &ky), open := true
-    Kinds_() {                                                  ; the kinds of the style that's picked. Without any it's gone, and the rest moves up
-        static more := Map("Mix", "Mix (a bit of everything)", "Attack", "Attack (goes for the king)", "Checks", "Checks (checks whenever it can)", "Sacrifice", "Sacrifice (gives pieces away)", "Pawn storm", "Pawn storm (pushes pawns at the king)", "Silly opening", "Silly opening (then plays for real)", "King walk", "King walk (the king goes for a stroll)", "Copycat", "Copycat (copies the bot's moves)", "Humiliation", "Humiliation (takes everything, then mate)"
-            , "Rook army", "Rook army (every pawn a rook, then mate)", "Knight army", "Knight army (every pawn a knight, then mate)", "Queen army", "Queen army (every pawn a queen, then mate)", "Bishop army", "Bishop army (every pawn a bishop, then mate)", "Speedrun", "Speedrun (mate as fast as it can)", "Pacifist", "Pacifist (takes as little as it can)", "Random", "Random (another one every game)")
-        has := StyleKinds.Has(PlayStyle)
-        if has {
-            kd.Delete(), at := 1
-            for i, k in StyleKinds[PlayStyle]
-                kd.Add([more[k]]), at := k = KindNow[PlayStyle] ? i : at
-            kd.Choose(at)
-        }
-        if (has = open)
-            return
-        open := has, by := (ky - dy) * (has ? 1 : -1), low := has ? dy : ky, kl.Visible := kd.Visible := has
-        for , c in S {
-            c.GetPos(, &y)
-            if (c != kd && c != kl && y > low)
-                c.Move(, y + by)
-        }
-        if DllCall("IsWindowVisible", "ptr", S.Hwnd)
-            S.GetPos(, , , &h), S.Move(, , , h + by)
-        WinRedraw(S.Hwnd)
-    }
-    UiSetLabel(S, T, "MANUAL MODE")
-    d := S.AddDropDownList("w300 Choose" (HintMode = 2 && !(Extras & 3) ? 4 : Max(1, [2, 1, 3][Max(1, Min(3, HintMode))])), ["Full help (moves, warnings, ratings)", "Small hint (which piece, F8 for where)", "Nothing until I press F8", "Only the moves"])
-    d.OnEvent("Change", (c, *) => (UiSet("Hints", [2, 1, 3, 2][c.Value]), UiSet("Extras", [3, 3, 3, 0][c.Value])))
-
-    Two(a, b) => (S.SetFont("s8 Bold c" T.dim, "Segoe UI"), S.AddText("xm w145 y+16", a), S.AddText("x+10 yp w145", b), S.SetFont("s10 Norm c000000"))
-    Two("TALK AND SOUNDS", "WIN SCREEN")
-    d := S.AddDropDownList("xm w145 Choose" (4 - (Fun & 3)), ["Both", "Only sounds", "Only trash talk", "None"]), d.OnEvent("Change", (c, *) => UiSet("Fun", 4 - c.Value))
-    d := S.AddDropDownList("x+10 yp w145 Choose" (BigWin ? 1 : 2), ["On", "Off"]), d.OnEvent("Change", (c, *) => UiSet("BigWin", c.Value = 1 ? 1 : 0))
-    Two("MOUSE SPEED", "MOVE PIECES BY")
-    d := S.AddDropDownList("xm w145 Choose" (MouseSpeed + 1), ["Instant", "Fast", "Normal", "Slow"]), d.OnEvent("Change", (c, *) => UiSet("MouseSpeed", c.Value - 1))
-    d := S.AddDropDownList("x+10 yp w145 Choose" (DragMoves ? 2 : 1), ["Clicking", "Dragging"]), d.OnEvent("Change", (c, *) => UiSet("Drag", c.Value = 2))
-    Two("LEARN FROM LOSSES", "ON SCREEN SHARE")
-    d := S.AddDropDownList("xm w145 Choose" (LearnOn ? 1 : 2), ["On", "Off"]), d.OnEvent("Change", (c, *) => UiSet("Learn", c.Value = 1 ? 1 : 0))
-    d := S.AddDropDownList("x+10 yp w145 Choose" (StreamOn ? 1 : 2), ["Show it", "Hide it"]), d.OnEvent("Change", (c, *) => UiSet("Stream", c.Value = 1 ? 1 : 0))
-
-    names := [], cur := 1
-    for name in ThemeOrder
-        names.Push(name), cur := name = UiTheme ? A_Index : cur
-    UiSetLabel(S, T, "LOOK")
-    d := S.AddDropDownList("w300 Choose" cur, names), d.OnEvent("Change", (c, *) => UiSet("Theme", c.Text))
-    Pick(list, now) {
-        for i, v in list
-            if (v = now)
-                return i
-        return 1
-    }
-    Two("BOARD SKIN", "PIECE SKIN")
-    looks := ["Theme", "Wood", "Green", "Blue", "Purple", "Pink", "Ice", "Night", "Lava"], d := S.AddDropDownList("xm w145 Choose" Pick(looks, BoardLook), looks), d.OnEvent("Change", (c, *) => UiSet("BoardLook", c.Text))
-    looks := ["Classic", "Gold and silver", "Fire and ice", "Neon", "Candy", "Wood", "Ghost"], d := S.AddDropDownList("x+10 yp w145 Choose" Pick(looks, PieceLook), looks), d.OnEvent("Change", (c, *) => UiSet("PieceLook", c.Text))
-
-    S.SetFont("s10 Bold c" T.txt, "Segoe UI")
-    b := S.AddText(Format("xm w300 h34 y+24 Center +0x200 Background{}", T.btn), "DONE")
-    b.OnEvent("Click", (*) => S.Destroy())
-    S.OnEvent("Escape", (*) => S.Destroy())
-    x := "", y := ""
-    if IsObject(Ui) && Ui.shown {
-        WinGetPos &px, &py, , , Ui.Hwnd
-        x := " x" Max(0, px - 360), y := " y" py
-    }
-    Kinds_()
-    S.Show("Hide AutoSize" x y), S.GetPos(&sx, &sy, &sw, &sh)
-    Loop MonitorGetCount() {                                    ; keep DONE on the screen
-        MonitorGetWorkArea(A_Index, &ml, &mt, &mr, &mb)
-        if (sx + sw // 2 >= ml && sx + sw // 2 < mr && sy >= mt - 50 && sy < mb)
-            S.Move(, Max(mt, Min(sy, mb - sh)))
-    }
-    S.Show()
-    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", S.Hwnd, "uint", 20, "int*", 1, "uint", 4)
-}
-
-UiThinkTyped(key, c) {
-    v := Trim(StrReplace(StrReplace(c.Text, "s"), ",", "."))
-    if IsNumber(v) && v >= 0.1 && v <= 60
-        UiSet(key, Round(v * 1000))
-}
-
-UiSetLabel(S, T, txt) {
-    S.SetFont("s8 Bold c" T.dim, "Segoe UI")
-    S.AddText("xm w300 y+16", txt)
-    S.SetFont("s10 Norm c000000", "Segoe UI")
-}
 
 UiSet(key, val) {
-    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook
+    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize
     switch key {
         case "BoardLook", "PieceLook":
             key = "BoardLook" ? (BoardLook := val) : (PieceLook := val), UiBoard()
@@ -4477,6 +5244,7 @@ UiSet(key, val) {
         case "Skill": SkillLevel := val
         case "Drag": DragMoves := val
         case "Theme": UiTheme := val
+        case "Size": UiSize := val
         case "MouseSpeed": MouseSpeed := val
         case "Learn": LearnOn := val
         case "Hints": HintMode := val
@@ -4494,23 +5262,21 @@ UiSet(key, val) {
             key := "Kind " PlayStyle, val := KindNow[PlayStyle] := StyleKinds[PlayStyle][val], UiInfo()
     }
     IniWrite val, Ini, "Settings", key
-    if (key = "Theme") {
-        UiRebuild()
-        SetTimer UiSettings, -30
-    }
+    if (key = "Theme" || key = "Size")
+        SetTimer((*) => (UiRebuild(), NavGo("theme")), -10)
 }
 
 UiRebuild() {
     global Ui
     if IsObject(Ui) {
-        try {
-            WinGetPos &x, &y, , , Ui.Hwnd
-            IniWrite x, Ini, "Panel", "X"
-            IniWrite y, Ini, "Panel", "Y"
-        }
+        try UiPlaceSave()
+        small := Ui.small, auto := Ui.auto_
+        try Ui.mini.Destroy()
         Ui.Destroy()
     }
     UiInit()
+    if (IsSet(small) && small)
+        UiSmall(true, auto)
     UiMoves(), UiInfo()
     if Gm.HasProp("show")
         UiShow(Gm.show*)
@@ -4551,13 +5317,15 @@ UiShow(s, mate, depth, mine, theirs) {
         txt := s > 0 ? "MATE " Abs(s) : "0%", pct := s > 0 ? 1000 : 0
     else
         pct := Round(Chance(s) * 10), txt := Max(1, Min(99, Round(pct / 10))) "%"
-    Ui.eval.SetFont("c" ((mate ? s > 0 : s > 30) ? Ui.col.acc : (mate ? s < 0 : s < -30) ? "FF6B6B" : Ui.col.txt))
-    Ui.eval.Value := txt
-    Ui.evalLbl.Value := "WIN %" (depth ? "  " Chr(0xB7) "  D" depth : "")
-    Ui.best.Value := mine = "" ? "-" : UiMoveText(mine)
-    Ui.theirs.Value := theirs = "" ? "-" : UiMoveText(theirs)
-    Ui.bar.Opt(Gm.my = "w" ? "cF2F2F2 Background2A2E38" : "c2A2E38 BackgroundF2F2F2")
-    Ui.bar.Value := pct
+    for x in [Ui.eval, Ui.mini.eval]
+        x.SetFont("c" ((mate ? s > 0 : s > 30) ? Ui.col.acc : (mate ? s < 0 : s < -30) ? "FF6B6B" : Ui.col.txt))
+    Ui.eval.Value := txt, Ui.mini.eval.Value := txt
+    Ui.evalLbl.Value := "WIN CHANCE" (depth ? "  " Chr(0xB7) "  D" depth : "")
+    Ui.best.Value := Ui.mini.best.Value := mine = "" ? "-" : UiMoveText(mine)
+    Ui.theirs.Value := Ui.mini.theirs.Value := theirs = "" ? "-" : UiMoveText(theirs)
+    for x in [Ui.bar, Ui.mini.bar]
+        x.Opt(Gm.my = "w" ? "cF2F2F2 Background2A2E38" : "c2A2E38 BackgroundF2F2F2")
+    Ui.bar.Value := pct, Ui.mini.bar.Value := pct
     UiBoard()
 }
 UiBoard() {
@@ -4576,21 +5344,23 @@ UiBoard() {
         Loop 64
             board.Push(".")
     }
-    BoardPic(Ui.boardPic, board, Gm.flip, 36, Ui.T, opt), CountShow()
+    BoardPic(Ui.boardPic, board, Gm.flip, 64, Ui.T, opt), CountShow()
 }
 
 ; ---------------------------------------------------------------- drawing (GDI+): boards with solid pieces, arrows, move icons
-GBegin(w, h) {
+GBegin(w, h, z := 1) {
     static tok := 0
     if !tok {
         DllCall("LoadLibrary", "str", "gdiplus")
         si := Buffer(24, 0), NumPut("uint", 1, si)
         DllCall("gdiplus\GdiplusStartup", "ptr*", &tok, "ptr", si, "ptr", 0)
     }
-    DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", w, "int", h, "int", 0, "int", 0x26200A, "ptr", 0, "ptr*", &bmp := 0)
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", Round(w * z), "int", Round(h * z), "int", 0, "int", 0x26200A, "ptr", 0, "ptr*", &bmp := 0)
     DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", bmp, "ptr*", &gr := 0)
     DllCall("gdiplus\GdipSetSmoothingMode", "ptr", gr, "int", 4)
     DllCall("gdiplus\GdipSetTextRenderingHint", "ptr", gr, "int", 4)
+    if (z != 1)
+        DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", z, "float", z, "int", 0)
     return [bmp, gr]
 }
 
@@ -4622,12 +5392,12 @@ GLine(gr, argb, w, x1, y1, x2, y2, arrow := false) {
     DllCall("gdiplus\GdipDeletePen", "ptr", pn)
 }
 
-GText(gr, txt, x, y, w, h, argb, size, font := "Segoe UI", align := 1) {
+GText(gr, txt, x, y, w, h, argb, size, font := "Segoe UI", align := 1, line := -1) {
     DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", font, "ptr", 0, "ptr*", &fam := 0)
     DllCall("gdiplus\GdipCreateFont", "ptr", fam, "float", size, "int", 1, "int", 2, "ptr*", &fnt := 0)
     DllCall("gdiplus\GdipCreateStringFormat", "int", 0, "int", 0, "ptr*", &fmt := 0)
     DllCall("gdiplus\GdipSetStringFormatAlign", "ptr", fmt, "int", align)
-    DllCall("gdiplus\GdipSetStringFormatLineAlign", "ptr", fmt, "int", align)
+    DllCall("gdiplus\GdipSetStringFormatLineAlign", "ptr", fmt, "int", line < 0 ? align : line)
     DllCall("gdiplus\GdipCreateSolidFill", "uint", argb, "ptr*", &br := 0)
     rc := Buffer(16), NumPut("float", x, "float", y, "float", w, "float", h, rc)
     DllCall("gdiplus\GdipDrawString", "ptr", gr, "wstr", txt, "int", -1, "ptr", fnt, "ptr", rc, "ptr", fmt, "ptr", br)
@@ -4671,7 +5441,7 @@ GPiece(gr, fam, pc, x, y, s) {
 }
 
 BoardPic(ctl, board, flip, S, T, opt := "") {
-    bg := GBegin(8 * S, 8 * S), BoardDraw(bg[2], board, flip, S, T, opt), GEnd(ctl, bg)
+    bg := GBegin(8 * S, 8 * S, ctl.Gui.z), BoardDraw(bg[2], board, flip, S, T, opt), GEnd(ctl, bg)
 }
 
 BoardDraw(gr, board, flip, S, T, opt := "") {
@@ -4724,7 +5494,7 @@ UiInfo() {
     if !IsObject(Ui)
         return
     you := Gm.board.Length ? "You: " (Gm.my = "w" ? "White" : "Black") "   " Chr(0xB7) "   Move " (Gm.moves.Length // 2 + 1) "   " Chr(0xB7) "   " : ""
-    Ui.info.Value := you (KindOf(PlayStyle) = "Random" ? "Random" (Gm.roll != "" ? ": " Gm.roll : " style") : PlayStyle != "Normal" ? StyleName(GameStyle()) (OldStyles.Has(GameStyle()) ? "" : " style") : Gm.engName != "" ? Gm.engName : "engine starts with the first game")
+    Ui.info.Value := you (KindOf(PlayStyle) = "Random" ? "Random" (Gm.roll != "" ? ": " Gm.roll : " style") : PlayStyle != "Normal" ? StyleName(GameStyle()) (OldStyles.Has(GameStyle()) ? "" : " style") : Gm.engName != "" ? Gm.engName : "Normal")
 }
 ; ---------------------------------------------------------------- the engine (Stockfish)
 MakeEngine() {
