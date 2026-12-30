@@ -6,9 +6,9 @@
 ;   F12       = start / stop
 ;   F10       = automatic (it plays) / manual (it shows the move, you play it)
 ;   F8        = show more of the hint (manual)
-;   F9        = auto queue: hover the Rematch button and press it (player games only)
+;   F9        = auto queue: hover the Rematch button and press it (bot games only)
 ;   Ctrl+F12  = quit     Ctrl+F11 = show / hide the control panel
-;   For games against people, not real people.
+;   For games against bots, not real people.
 ;   Uses Stockfish (stockfish.exe in a "Stockfish" folder next to this script).
 ; =====================================================================
 
@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.2.1"
+ChessVer := "4.2.3"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -176,6 +176,8 @@ ToggleRun() {
         Say("Stopped. F12 to start again.")
         return
     }
+    if Locked()
+        return LockNow("Log in or sign up first, then press START.")
     if !Brd.w {
         Say("Mark the board first: hover its TOP-LEFT corner and press F11")
         return
@@ -220,7 +222,7 @@ GameLoop() {
     UiRun()
 }
 
-; ---------------------------------------------------------------- auto queue: the next player game by itself
+; ---------------------------------------------------------------- auto queue: the next bot game by itself
 ; Each button is kept as a small picture of the middle of it, and is only clicked while that picture is on the screen.
 QGrab(x, y, w, h) => Capture(x, y, w, h)
 QClick(x, y) {
@@ -258,7 +260,7 @@ QueueToggle() {
     if (QueueOn && !QBtns.Length)
         QueueHelp()
     else
-        Say(QueueOn ? "Auto queue on: I start the next player game myself." : "Auto queue off.")
+        Say(QueueOn ? "Auto queue on: I start the next bot game myself." : "Auto queue off.")
 }
 
 QueueHelp() => Say("When a game ends, hover its Rematch button and press F9. More clicks needed? F9 on each one, in order.")
@@ -1278,7 +1280,7 @@ ReadMidGame(f, raw) {
     }
     why := BadPosition(board, flip ? "b" : "w")
     if (why != "") {
-        throw Error("the board didn't read right (" why ").`nStart the player at the beginning of a game, or re-mark the board (F11).")
+        throw Error("the board didn't read right (" why ").`nStart the bot at the beginning of a game, or re-mark the board (F11).")
     }
     Gm.my := flip ? "b" : "w", Gm.flip := flip, Gm.board := board, Gm.start := board
     Gm.first := Gm.my, Gm.moves := []
@@ -2714,7 +2716,9 @@ UiInit() {
 
     HomeMake(T), MiniMake(T)
     UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), LevelShow(), PageShow(Ui.home)
-    UiStatus(Brd.w ? "Ready. Press " T.go " when a game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
+    if Locked()
+        LoginOpen()
+    UiStatus(Brd.w ? "Ready. Press " T.go " when a bot game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
     OnMessage(0x201, UiDrag), OnMessage(0x200, UiHover), OnMessage(0x3, PanelMoved)
 
     Ui.Show(Format("Hide w{} h{}", Round(1100 * z), Round(720 * z))), WinGetPos(, , &ww, &wh, Ui.Hwnd)
@@ -2770,6 +2774,8 @@ PageShow(W) {
 NavGo(name, *) {
     if !IsObject(Ui)
         return
+    if Locked()
+        return Ui.page = "login" ? 0 : LoginOpen()                ; what's typed there stays
     switch name {
         case "home": PageShow(Ui.home)
         case "style": StylePage()
@@ -2848,9 +2854,9 @@ PageHead(W, txt, says) {
 ; ---------------------------------------------------------------- page: play style
 StylePage() {
     static look := Map("Normal", [0x265A, "Just the best move"], "Aggressive", [0x2694, "Checks, attacks and sacrifices"], "Troll", [0x265F, "Silly on purpose, still wins"], "Armies", [0x265C, "Turns every pawn into one piece"], "Special", [0x2605, "The weird and fun ones"])
-    static more := Map("Mix", "A bit of everything", "Attack", "Goes for the king", "Checks", "Checks whenever it can", "Sacrifice", "Gives pieces away for the attack", "Pawn storm", "Pushes all its pawns at the king", "Silly opening", "Opens silly, then plays for real", "King walk", "The king goes for a stroll", "Copycat", "Copies the other player's moves"
+    static more := Map("Mix", "A bit of everything", "Attack", "Goes for the king", "Checks", "Checks whenever it can", "Sacrifice", "Gives pieces away for the attack", "Pawn storm", "Pushes all its pawns at the king", "Silly opening", "Opens silly, then plays for real", "King walk", "The king goes for a stroll", "Copycat", "Copies the bot's moves"
         , "Humiliation", "Takes every piece, then mates", "Rook army", "Every pawn becomes a rook, then mate", "Knight army", "Every pawn becomes a knight, then mate", "Queen army", "Every pawn becomes a queen, then mate", "Bishop army", "Every pawn becomes a bishop, then mate", "Speedrun", "Mates as fast as it can", "Pacifist", "Takes as little as it can", "Random", "Another one every game")
-    W := PageStart("style", 880, 720), T := Ui.T, PageHead(W, "Play style", "How it plays against players. A change counts from the next move.")
+    W := PageStart("style", 880, 720), T := Ui.T, PageHead(W, "Play style", "How it plays against bots. A change counts from the next move.")
     for i, name in PlayStyles
         Card_(24 + (i - 1) * 168, 88, 160, 170, look[name][1], name, look[name][2], name = PlayStyle, StylePick_.Bind(name), true)
     if StyleKinds.Has(PlayStyle) {
@@ -2906,7 +2912,7 @@ GameplayPage() {
     for i, v in waits
         ws := v = StuckMins ? i : ws
     RowMake(W, 564, "No moves for", "Then the auto queue starts, or tries again.", 54), Chips(W, X, 573, WW, 36, ["Off", "3 min", "5 min", "10 min"], ws, (i) => UiSet("StuckMins", waits[i]))
-    W.SetFont("s9 Norm c" T.dim), W.AddText("x25 y632 w830 h20", "For chess.com and lichess.")
+    W.SetFont("s9 Norm c" T.dim), W.AddText("x25 y632 w830 h20", "Only for games against bots.")
     Times_() {
         says[1].Value := Format("{:g} sec", ThinkMin / 1000), says[2].Value := Format("{:g} sec", ThinkMax / 1000)
     }
@@ -3230,7 +3236,7 @@ Talk(what, piece := "") {
         "checked", ["Rude. I was sitting there.", "Ooh, a check. Scary.", "My king needed the exercise.", "Is that all you've got?"],
         "promo", ["From pawn to legend.", "New piece just dropped.", "Look who got promoted!", "Working hard pays off, kids."],
         "promoed", ["Hey, that's my move.", "Okay, that one's annoying."],
-        "Wins", ["GG. Go charge your battery.", "Too easy. Next!", "Tell the other players about me.", "Beep boop, you lose.", "I wasn't even trying."],
+        "Wins", ["GG. Go charge your battery.", "Too easy. Next!", "Tell the other bots about me.", "Beep boop, you lose.", "I wasn't even trying."],
         "Losses", ["My mouse slipped.", "It was lag. Definitely lag.", "I let you have that one.", "Best of three?"],
         "Draws", ["A draw? How boring.", "Let's say I won that.", "We both lose, then."])
     if !(Fun & 1)
@@ -3338,10 +3344,10 @@ MoveNo(g, i) => (i + (g.first = "b" ? 2 : 1)) // 2 (Mod(i + (g.first = "b"), 2) 
 
 Summary(g) {
     j := Judge(g)
-    return "You " j.me "%    Player " j.bot "%`r`n"
+    return "You " j.me "%    Bot " j.bot "%`r`n"
         . "Best:   " (j.good ? MoveNo(g, j.good) UiMoveText(g.moves[j.good]) : "nothing special") "`r`n"
         . "Worst:  " (j.bad ? MoveNo(g, j.bad) UiMoveText(g.moves[j.bad]) "  " j.mark[j.bad] : "none, clean game") "`r`n"
-        . "Mistakes:  you " j.meBad ", player " j.botBad
+        . "Mistakes:  you " j.meBad ", bot " j.botBad
 }
 
 Together(arr, by := " ") {
@@ -3456,7 +3462,7 @@ ReplayTo(k) {
     opt := {hi: Map(), arrows: []}, txt := "The start. Use the arrow keys or click a move."
     if k {
         m := g.moves[k], opt.hi[Sq(SubStr(m, 1, 2))] := 0x90F5F682, opt.hi[Sq(SubStr(m, 3, 2))] := 0x90F5F682
-        txt := (Mod(k, 2) = (g.first = g.my) ? "You" : "Player") ": " UiMoveText(m)
+        txt := (Mod(k, 2) = (g.first = g.my) ? "You" : "Bot") ": " UiMoveText(m)
         if W.judge.mark.Length {
             mark := W.judge.mark[k], txt .= "   " says[mark]
             if (InStr(mark, "?") && StrLen(g.best[k]) >= 4)
@@ -4266,7 +4272,7 @@ XpFor(lvl) => 75 * lvl * (lvl - 1)                               ; all the XP it
 LevelOf(xp) => Max(1, Floor((1 + Sqrt(1 + xp * 4 / 75)) / 2 + 0.0000001))
 
 TitleOf(lvl) {
-    static names := [[1, "Pawn"], [3, "Pawn Pusher"], [5, "Knight Rider"], [8, "Bishop Basher"], [12, "Rook Enjoyer"], [16, "Queen Collector"], [20, "King Hunter"], [26, "Player Bully"], [33, "Player Slayer"], [40, "Checkmate Machine"], [50, "Grandmaster"], [75, "Final Boss"]]
+    static names := [[1, "Pawn"], [3, "Pawn Pusher"], [5, "Knight Rider"], [8, "Bishop Basher"], [12, "Rook Enjoyer"], [16, "Queen Collector"], [20, "King Hunter"], [26, "Bot Bully"], [33, "Bot Slayer"], [40, "Checkmate Machine"], [50, "Grandmaster"], [75, "Final Boss"]]
     out := ""
     for n in names
         out := lvl >= n[1] ? n[2] : out
@@ -4472,6 +4478,8 @@ FriendAdd(txt) {
 ProfileOpen(say := "", *) {
     global ProWin
     say := IsObject(say) ? "" : say
+    if Locked()
+        return LoginOpen(say)
     T := Ui.T, me := MyStats(), l := LevelOf(me.xp), W := PageStart("profile", 758, 494), ProWin := W, W.BackColor := T.bg
     live := NetIn() && !Net.codes, page := 0, spots := []
     Btn(x, y, wide, label, fn, col := "", fg := "", high := 34) {
@@ -4696,7 +4704,7 @@ PersonOpen(id, *) {
     GEnd(pc, bg)
     if !mine
         head_.Value := "HEAD TO HEAD   " (won > lost ? "you lead " won "-" lost : won < lost ? "they lead " lost "-" won : "even, " won "-" lost)
-    W.SetFont("s8 Bold c" T.dim), W.AddText("x290 y198 w250", "LAST GAMES AGAINST PLAYERS")
+    W.SetFont("s8 Bold c" T.dim), W.AddText("x290 y198 w250", "LAST GAMES AGAINST BOTS")
     if IsObject(d) {
         for i, g in d.games {
             y := 216 + (i - 1) * 43, W.AddText(Format("x290 y{} w250 h39 Background{}", y, T.card))
@@ -4760,15 +4768,30 @@ Secret_(bytes) {
 }
 NetIn() => BoardAt != "" && Net.user != "" && Net.state = "member"
 
-LoginOpen(*) {
+; Nothing works before you're logged in. Offline counts as logged in when you were before.
+Locked() => BoardAt != "" && !NetIn()
+LockNow(txt := "You got logged out. Log in again to play.") {
+    if (!IsObject(Ui) || !Locked())
+        return
+    if (Gm.running || Gm.loop)
+        Gm.running := false, Gm.quit := true
+    if Ui.small
+        UiSmall(false)
+    if (Ui.page = "login")
+        LogWin.line.Value := txt
+    else
+        LoginOpen(txt)
+}
+
+LoginOpen(first := "", *) {
     global LogWin
     T := Ui.T, W := PageStart("login", 340, 356), LogWin := W, W.BackColor := T.bg, busy := false
-    W.SetFont("s15 Bold c" T.txt, "Segoe UI"), W.AddText("x24 y18 w292", "Your chess profile")
+    W.SetFont("s15 Bold c" T.txt, "Segoe UI"), W.AddText("x24 y18 w292", "Log in to play")
     W.SetFont("s8 Bold c" T.dim), W.AddText("x24 y58 w292", "USERNAME"), W.AddText("x24 y118 w292", "PASSWORD")
     W.SetFont("s12 Norm c" T.txt), u := W.AddEdit("x24 y76 w292 h30 -E0x200 Limit16 Background" T.card, IniRead(Ini, "Online", "LastUser", "")), p := W.AddEdit("x24 y136 w292 h30 -E0x200 Limit64 Password Background" T.card)
     W.SetFont("s10 Bold cFFFFFF"), a := W.AddText("x24 y184 w141 h36 Center +0x200 Background1E7A52", "LOG IN"), a.OnEvent("Click", (*) => Go_("login"))
     W.SetFont("s10 Bold c" T.txt), b := W.AddText("x175 y184 w141 h36 Center +0x200 Background" T.btn, "SIGN UP"), b.OnEvent("Click", (*) => Go_("signup"))
-    W.SetFont("s9 Norm c" T.dim), line := W.AddText("x24 y232 w292 h116", "New here? Pick a name and a password and press SIGN UP. Use a password you don't use anywhere else.`n`nEveryone who plays can see your name, stats and last games against players. Forgot your password? Ask the owner for a new one.")
+    W.SetFont("s9 Norm c" T.dim), line := W.AddText("x24 y232 w292 h116", "New here? Pick a name and a password and press SIGN UP. Use a password you don't use anywhere else.`n`nEveryone who logs in can see your name, stats, profile and finished games. Forgot your password? Ask the owner for a new one."), W.line := line
     enter := W.AddButton("x-100 y-100 w10 h10 Default", "ok"), enter.OnEvent("Click", (*) => Go_("login"))
     Say_(txt) => line.Value := txt
     Go_(how) {
@@ -4793,6 +4816,8 @@ LoginOpen(*) {
         IniWrite(Net.user, Ini, "Online", "LastUser"), Net.codes := false, Net.view := "board"
         NetPush(), ProfileOpen(how = "signup" ? "Welcome, " Net.user "! Press EDIT PROFILE to make it yours." : "Welcome back, " Net.user ".")
     }
+    if (first is String && first != "")
+        line.Value := first
     PageShow(W), (u.Value = "" ? u : p).Focus()
 }
 
@@ -4910,7 +4935,7 @@ FriendOn() {
     if (!Gm.HasProp("friend") || Gm.friend = "")
         return false
     if (A_TickCount - asked < 6000) {
-        Gm.friend := "", asked := 0, Say("Friend game over. Ready for players again.")
+        Gm.friend := "", asked := 0, Say("Friend game over. Ready for bots again.")
         return true
     }
     asked := A_TickCount, Say("You're playing " Gm.friend ", so I'm off. Game over? Press it again.")
@@ -4935,7 +4960,7 @@ InviteShow() {
 }
 
 ; ---------------------------------------------------------------- the live leaderboard
-; Only for people who logged in. What's sent: their name, stats, profile and finished games against players.
+; Only for people who logged in. What's sent: their name, stats, profile and finished games against bots.
 ; The key says which PC I am. It's made here, stays in the ini file, and is never shown to anybody.
 NetStats() {
     s := MyStats()
@@ -5077,6 +5102,8 @@ NetHeard(txt, op := "") {
         IniWrite(Net.state, Ini, "Online", "State")
     if ((Net.owner != boss || Net.user != who || Net.state != was) && ProOpen() && !(op ~= "^(login|signup|logout|leave)$"))
         SetTimer(ProfileOpen.Bind(""), -10)                     ; other buttons now
+    if (who != "" && Locked() && !(op ~= "^(login|signup|logout|leave)$"))
+        SetTimer(LockNow, -20)                                  ; kicked, or the password was changed somewhere else
     NetShow()
     if Net.inv.Length
         SetTimer InviteShow, -300
@@ -5165,7 +5192,7 @@ CardDraw() {
         cx := 38 + Mod(i - 1, 2) * 230, cy := 146 + (i - 1) // 2 * 92
         GFill(gr, Argb(T.card), cx, cy, 220, 82), GText(gr, x[1], cx + 14, cy + 12, 200, 16, Argb(T.dim), 13, , 0), GText(gr, String(x[2]), cx + 14, cy + 30, 200, 40, Argb(T.txt), 30, , 0)
     }
-    GText(gr, "Chess Player " ChessVer "  " Chr(0xB7) "  against players", 38, 434, 450, 20, Argb(T.dim), 14, , 0)
+    GText(gr, "Chess Player " ChessVer "  " Chr(0xB7) "  against bots", 38, 434, 450, 20, Argb(T.dim), 14, , 0)
     GFill(gr, Argb(T.line), 517, 33, 350, 350), DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", 520, "float", 36, "int", 0)
     BoardDraw(gr, IsObject(g) ? CardBoard(g) : b, IsObject(g) && g.flip, 43, T), DllCall("gdiplus\GdipResetWorldTransform", "ptr", gr)
     GText(gr, IsObject(g) ? "My last game  " Chr(0xB7) "  " g.style "  " Chr(0xB7) "  " (g.res = "Wins" ? "won in " (g.moves.Length + 1) // 2 " moves" : g.res = "Losses" ? "lost" : g.res = "Draws" ? "draw" : "stopped") : "Ready to play", 517, 394, 350, 24, Argb(T.txt), 15)
