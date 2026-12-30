@@ -23,7 +23,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "3.5.2"
+ChessVer := "3.6"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -37,11 +37,11 @@ UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
 Learned := ""
 PlayStyles := ["Normal", "Aggressive", "Troll", "Armies", "Special"]
-WinStyles := ["Normal", "Aggressive", "Troll", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist"]      ; wins are counted for these
+WinStyles := ["Normal", "Aggressive", "Troll", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist", "Humiliation", "Copycat"]      ; wins are counted for these
 OldStyles := Map("Attack", "Aggressive", "Sacrifice", "Aggressive", "Checks", "Aggressive", "Pawn storm", "Aggressive", "King walk", "Troll", "Silly opening", "Troll")      ; what these count for
 PlayStyle := IniRead(Ini, "Settings", "Style", "Normal")
 ; All but Normal come in kinds.
-StyleKinds := Map("Aggressive", ["Mix", "Attack", "Checks", "Sacrifice", "Pawn storm"], "Troll", ["Mix", "Silly opening", "King walk"], "Armies", ["Rook army", "Knight army", "Queen army", "Bishop army"], "Special", ["Speedrun", "Pacifist", "Random"])
+StyleKinds := Map("Aggressive", ["Mix", "Attack", "Checks", "Sacrifice", "Pawn storm"], "Troll", ["Mix", "Silly opening", "King walk", "Copycat"], "Armies", ["Rook army", "Knight army", "Queen army", "Bishop army"], "Special", ["Speedrun", "Pacifist", "Humiliation", "Random"])
 KindNow := Map()
 for name, kinds in StyleKinds
     KindNow[name] := IniRead(Ini, "Settings", "Kind " name, StyleNow(PlayStyle) = name && PlayStyle != name ? PlayStyle : kinds[1])
@@ -54,8 +54,9 @@ Extras := Number(IniRead(Ini, "Settings", "Extras", 3))      ; 1 = danger warnin
 MouseSpeed := Number(IniRead(Ini, "Settings", "MouseSpeed", 2))
 UiSet_Win := ""
 Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 = trash talk, 2 = sounds, 3 = both, 0 = none
-LastG := "", GameWin := "", GamesIni := A_ScriptDir "\Chess Games.ini"
+LastG := "", GameWin := "", ProWin := "", GamesIni := A_ScriptDir "\Chess Games.ini"
 BigWin := Number(IniRead(Ini, "Settings", "BigWin", 1))     ; the big CHECKMATE on the screen
+BoardLook := IniRead(Ini, "Settings", "BoardLook", "Theme"), PieceLook := IniRead(Ini, "Settings", "PieceLook", "Classic")      ; how I draw the boards and pieces
 QueueOn := Number(IniRead(Ini, "Settings", "Queue", 0))      ; 1 = start the next bot game by itself
 QBtns := QueueLoad()
 Themes := Map(
@@ -73,6 +74,7 @@ Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
 Ui := ""
 OnExit(ChessExit)
+try ProfileStart()
 UiInit()
 SetTimer QueueWatch, 1000
 SetTimer ResumeRun, -200
@@ -457,7 +459,7 @@ PlayGame() {
     else
         Gm.roll := "", SetupGame()
     GameStyle()
-    Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := ""
+    Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := "", Gm.gain := 0
     UiBoard(), UiMoves(), UiInfo()
     Say((PlayMode = "Manual" ? "You are " : "Playing ") (Gm.my = "w" ? "white" : "black") ". F12 = stop")
     while Gm.running {
@@ -1301,9 +1303,9 @@ StyleThink(ms, only, legal) {
         if (x.val > top.val)
             top := x
     }
-    pick := how = "Pacifist" ? CalmMove(lines) : how = "Speedrun" ? RushMove(lines, foe, twice ? Round(ms * 0.6) : 0, only) : top
+    pick := how = "Pacifist" ? CalmMove(lines) : how = "Speedrun" ? RushMove(lines, foe, twice ? Round(ms * 0.6) : 0, only) : how = "Humiliation" ? StripMove(lines, mine, foe) : how = "Copycat" ? CopyMove(lines, foe) : top
     ahead := how = "Speedrun" && top.val >= 350 ? Gm.moves.Length : 0
-    if (top.val < 90000 && how != "Pacifist" && how != "Speedrun") {                                      ; a forced mate is always taken
+    if (top.val < 90000 && how != "Pacifist" && how != "Speedrun" && how != "Humiliation" && how != "Copycat") {                                      ; a forced mate is always taken
         most := -99999, seen := Been(&idle)
         for x in lines {
             drop := top.val - x.val, like := ""
@@ -2565,13 +2567,13 @@ UiInit() {
     Ui.status := Ui.AddText(Format("x{} y62 w{} h40", M, W - 2 * M), "")
 
     Ui.SetFont("s8 Bold c" T.dim, "Segoe UI")
-    Ui.evalLbl := Ui.AddText(Format("x{} y108 w112 h16", M), "YOUR EVAL")
+    Ui.evalLbl := Ui.AddText(Format("x{} y108 w112 h16", M), "WIN CHANCE")
     Ui.SetFont("s8 Bold c4DF0A0")
     Ui.bestLbl := Ui.AddText(Format("x{} y108 w96 h16", M + 116), Chr(0x25CF) " YOUR BEST")
     Ui.SetFont("s8 Bold cFF6B6B")
     Ui.theirLbl := Ui.AddText(Format("x{} y108 w96 h16", M + 214), Chr(0x25CF) " THEIR BEST")
     Ui.SetFont("s20 Bold c" T.txt, "Consolas")
-    Ui.eval := Ui.AddText(Format("x{} y124 w112 h36", M), "0.00")
+    Ui.eval := Ui.AddText(Format("x{} y124 w112 h36", M), "50%")
     Ui.SetFont("s13 Bold c4DF0A0", "Consolas")
     Ui.best := Ui.AddText(Format("x{} y131 w96 h28", M + 116), "-")
     Ui.SetFont("s13 Bold cFF6B6B", "Consolas")
@@ -2585,6 +2587,8 @@ UiInit() {
     y := by + 8 * S + 12
     Ui.SetFont("s9 Norm c" T.dim, "Segoe UI")
     Ui.info := Ui.AddText(Format("x{} y{} w{} h18", M, y, W - 2 * M), "Engine starts with the first game")
+    Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
+    Ui.count := Ui.AddText(Format("x{} y{} w{} h18", M, y + 19, W - 2 * M), ""), y += 20
     Ui.SetFont("s10 Norm c" T.txt, "Consolas")
     Ui.moves := Ui.AddEdit(Format("x{} y{} w{} h86 ReadOnly -E0x200 -VScroll Background{}", M, y + 22, W - 2 * M, T.card), "")
 
@@ -2600,6 +2604,10 @@ UiInit() {
     TakeOne(which, *) => AddResult(which, -1)
     Ui.SetFont("s9 Norm c" T.dim)
     Ui.streak := Ui.AddText(Format("x{} y{} w{} h24 Right +0x200", M + 174, y, W - 2 * M - 174), "")
+
+    y += 30
+    Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
+    Ui.lvl := UiButton(M, y, W - 2 * M, 22, "", ProfileOpen, T.card, T.btnH), Ui.lvl.Opt("-Center"), Ui.lvlBar := Ui.AddProgress(Format("x{} y{} w{} h4 Range0-1000 c{} Background{}", M, y + 22, W - 2 * M, T.acc, T.line), 0)
 
     y += 34
     Ui.SetFont("s10 Bold c" T.txt, "Segoe UI")
@@ -2617,8 +2625,8 @@ UiInit() {
     UiButton(M + 200, y, 108, 32, "SET BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
 
     y += 38
-    UiButton(M, y, 151, 32, "GAMES AND STATS", LastOpen, T.btn, T.btnH)
-    UiButton(M + 157, y, 151, 32, "ACHIEVEMENTS", AwardsOpen, T.btn, T.btnH)
+    UiButton(M, y, 151, 32, "GAMES", LastOpen, T.btn, T.btnH)
+    UiButton(M + 157, y, 151, 32, "STATS AND FRIENDS", ProfileOpen, T.btn, T.btnH)
 
     y += 44
     Ui.AddText(Format("x0 y{} w{} h1 Background{}", y, W, T.line))
@@ -2626,7 +2634,7 @@ UiInit() {
     Ui.AddText(Format("x{} y{} w{} h32 Center", M, y + 8, W - 2 * M), "F11 mark  " Chr(0xB7) "  F12 start/stop  " Chr(0xB7) "  F10 auto/manual`nF8 hint  " Chr(0xB7) "  F9 queue button  " Chr(0xB7) "  Ctrl+F11 hide  " Chr(0xB7) "  Ctrl+F12 quit")
     H := y + 48
 
-    UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard()
+    UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), LevelShow()
     UiStatus("Ready. Mark the board with F11, then press " T.go ".")
     OnMessage(0x201, UiDrag)
     OnMessage(0x200, UiHover)
@@ -2844,7 +2852,12 @@ GameEnded(res) {
             run := Number(IniRead(Ini, "Stats", "Streak", 0)), n := (Gm.moves.Length + (Gm.first = "w")) // 2
             WinScreen((how != "Normal" ? StyleName(how) "  " Chr(0xB7) "  " : "") n " moves" (run > 1 ? "  " Chr(0xB7) "  " run " in a row" : ""))
         }
-        AwardCheck({start: Gm.start, first: Gm.first, my: Gm.my, fen: Gm.fen, moves: Gm.moves, res: res})
+        g := {start: Gm.start, first: Gm.first, my: Gm.my, fen: Gm.fen, moves: Gm.moves, res: res}, got := AwardCheck(g, false), more := Progress(g, how), only := !more.got.Length
+        for x in more.got
+            got.Push(x)
+        n := got.Length, XpAdd(more.gain + 50 * (n - more.got.Length), got), only := only && got.Length = n, CountShow()
+        if got.Length
+            AwardShow(got, only ? "" : "+" Gm.gain " XP")
     } catch as e
         Note("End of the game: " e.Message " line " e.Line)
 }
@@ -3063,7 +3076,7 @@ ReplayMistake() {
 ; ---------------------------------------------------------------- Pacifist, Speedrun and Random
 ; What this game is played in: a kind, or the style itself for a mix. Random picks another one for every game.
 GameStyle() {
-    static last := "", all := ["Aggressive", "Attack", "Checks", "Sacrifice", "Pawn storm", "Troll", "King walk", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist"]
+    static last := "", all := ["Aggressive", "Attack", "Checks", "Sacrifice", "Pawn storm", "Troll", "King walk", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist", "Humiliation", "Copycat"]
     kind := KindOf(PlayStyle)
     if (kind != "Random")
         return kind = "" || kind = "Mix" ? PlayStyle : kind
@@ -3174,61 +3187,66 @@ AwardList() {
         , ["rook4", "Rook factory", "Make 4 rooks in one game"], ["rook7", "Rook apocalypse", "Make 7 rooks in one game"], ["knight5", "The cavalry", "Make 5 knights in one game"]
         , ["pawns", "Pawn guardian", "Win without losing a pawn"], ["clean", "Untouchable", "Win without losing anything"], ["calm", "Peaceful", "Win taking 3 pieces or less"]
         , ["king", "Tourist", "Win after your king reached the far side"], ["back", "Comeback", "Win after being 5 points behind"], ["noqueen", "Who needs a queen?", "Win after losing your queen"]
-        , ["pawnmate", "Embarrassing", "Checkmate with a pawn"], ["horse", "Neigh", "Checkmate with a knight"], ["styles", "All-rounder", "Win with 5 different styles"]]
+        , ["pawnmate", "Embarrassing", "Checkmate with a pawn"], ["horse", "Neigh", "Checkmate with a knight"], ["styles", "All-rounder", "Win with 5 different styles"], ["bare", "Humiliated", "Win after taking every single piece"], ["parrot", "Parrot", "Copy 10 of their moves in one game"]]
     return list
 }
 
 GameFacts(g) {
     static worth := Map("p", 1, "n", 3, "b", 3, "r", 5, "q", 9)
-    f := {moves: 0, took: 0, lost: 0, pawns: 0, queen: false, r: 0, n: 0, far: 0, low: 0, last: ""}, b := g.start, side := g.first
+    f := {moves: 0, took: 0, lost: 0, pawns: 0, queen: false, r: 0, n: 0, b: 0, q: 0, far: 0, low: 0, last: "", bare: false, copied: 0, most: Map("r", 0, "n", 0, "b", 0, "q", 0)}, b := g.start, side := g.first, was := ""
     for m in g.moves {
         me := side = g.my, a := Sq(SubStr(m, 1, 2)), t := Sq(SubStr(m, 3, 2)), p := StrLower(b[a + 1]), got := StrLower(b[t + 1]), new := StrLower(SubStr(m, 5))
         if (got = "." && p = "p" && Mod(a, 8) != Mod(t, 8))
             got := "p"
-        b := ApplyMove(b, m), side := side = "w" ? "b" : "w"
+        b := ApplyMove(b, m), side := side = "w" ? "b" : "w", before := was, was := m
         if !me {
             if (got != ".")
                 f.lost++, f.pawns += got = "p", f.queen := f.queen || got = "q"
             continue
         }
-        f.moves++, f.took += got != ".", f.r += new = "r", f.n += new = "n", f.last := new = "" ? p : new
+        f.moves++, f.took += got != ".", f.r += new = "r", f.n += new = "n", f.b += new = "b", f.q += new = "q", f.copied += before != "" && m = Mirrored(before), f.last := new = "" ? p : new, have := Map("r", 0, "n", 0, "b", 0, "q", 0), theirs := 0
         if (p = "k")
             f.far := Max(f.far, g.my = "w" ? t // 8 + 1 : 8 - t // 8)
         diff := 0
         for q in b
-            if (q != "." && q != "k")
-                diff += worth[StrLower(q)] * (IsUpper(q) = (g.my = "w") ? 1 : -1)
-        f.low := Min(f.low, diff)
+            if (q != "." && q != "k") {
+                own := IsUpper(q) = (g.my = "w"), diff += worth[StrLower(q)] * (own ? 1 : -1), theirs += !own
+                if (own && q != "p")
+                    have[StrLower(q)]++
+            }
+        f.low := Min(f.low, diff), f.bare := !theirs
+        for q, n in have
+            f.most[q] := Max(f.most[q], n)
     }
     return f
 }
 
-AwardCheck(g) {
+AwardCheck(g, show := true) {
     f := GameFacts(g), won := g.res = "Wins", whole := g.fen = "", wins := Number(IniRead(Ini, "Stats", "Wins", 0)), run := Number(IniRead(Ini, "Stats", "Streak", 0)), kinds := 0
     for name in WinStyles
         kinds += StyleCount(name, "Wins") > 0
     ok := Map("win1", won, "win10", won && wins >= 10, "win50", won && wins >= 50, "win100", won && wins >= 100, "run5", won && run >= 5, "run10", won && run >= 10
         , "fast", won && whole && f.moves <= 15, "long", won && f.moves >= 80, "rook4", f.r >= 4, "rook7", f.r >= 7, "knight5", f.n >= 5
         , "pawns", won && whole && !f.pawns, "clean", won && whole && !f.lost, "calm", won && whole && f.took <= 3, "king", won && f.far = 8, "back", won && f.low <= -5
-        , "noqueen", won && f.queen, "pawnmate", won && f.last = "p", "horse", won && f.last = "n", "styles", won && kinds >= 5)
+        , "noqueen", won && f.queen, "pawnmate", won && f.last = "p", "horse", won && f.last = "n", "styles", won && kinds >= 5, "bare", won && f.bare, "parrot", f.copied >= 10)
     got := []
     for a in AwardList()
         if (ok[a[1]] && IniRead(Ini, "Awards", a[1], "") = "")
             IniWrite(FormatTime(, "yyyy-MM-dd"), Ini, "Awards", a[1]), got.Push(a)
-    if got.Length
+    if (show && got.Length)
         AwardShow(got)
     return got
 }
 
 ; A small box by the panel for a few seconds. It never takes a click meant for the game.
-AwardShow(got) {
+AwardShow(got, head := "") {
     static box := ""
     try box.Destroy()
     T := Ui.T, W := 340, rows := Min(got.Length, 4), H := 48 + rows * 40 + (got.Length > rows ? 20 : 0)
     box := g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000020 -DPIScale", "Chess Player - Achievement")
     WinSetTransparent 250, g.Hwnd
     g.BackColor := T.card, g.AddText(Format("x0 y0 w{} h3 BackgroundFFC83D", W))
-    g.SetFont("s9 Bold cFFC83D", "Segoe UI"), g.AddText(Format("x18 y14 w{}", W - 36), got.Length > 1 ? got.Length " ACHIEVEMENTS UNLOCKED" : "ACHIEVEMENT UNLOCKED")
+    g.SetFont("s9 Bold cFFC83D", "Segoe UI"), g.AddText(Format("x18 y14 w{}", W - 36), head != "" ? head : got.Length > 1 ? got.Length " ACHIEVEMENTS UNLOCKED" : "ACHIEVEMENT UNLOCKED")
     Loop rows {
         a := got[A_Index], y := A_Index * 40 - 2
         g.SetFont("s11 Bold c" T.txt), g.AddText(Format("x18 y{} w{} h20", y, W - 36), Chr(0x2605) " " a[2])
@@ -3257,12 +3275,12 @@ AwardsOpen(*) {
     g.SetFont("s9 Norm c" T.dim), g.AddText("x22 y46 w300", have " of " list.Length)
     g.AddProgress(Format("x22 y68 w656 h6 Range0-{} cFFC83D Background{}", list.Length, T.line), have)
     for i, a in list {
-        day := IniRead(Ini, "Awards", a[1], ""), x := i > 10 ? 358 : 22, y := 88 + Mod(i - 1, 10) * 42
+        day := IniRead(Ini, "Awards", a[1], ""), half := Ceil(list.Length / 2), x := i > half ? 358 : 22, y := 88 + Mod(i - 1, half) * 42
         g.SetFont("s15 Norm c" (day != "" ? "FFC83D" : T.line), "Segoe UI Symbol"), g.AddText(Format("x{} y{} w28 h32 +0x200", x, y), Chr(day != "" ? 0x2605 : 0x2606))
         g.SetFont("s10 Bold c" (day != "" ? T.txt : T.dim), "Segoe UI"), g.AddText(Format("x{} y{} w290 h18", x + 32, y), a[2])
         g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x{} y{} w290 h17", x + 32, y + 18), a[3])
     }
-    g.OnEvent("Escape", (*) => g.Destroy()), g.Show("w700 h520")
+    g.OnEvent("Escape", (*) => g.Destroy()), g.Show("w700 h" 100 + Ceil(list.Length / 2) * 42)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 20, "int*", 1, "uint", 4)
 }
 
@@ -3485,6 +3503,404 @@ ClipFile(file) {
     }
     DllCall("GlobalFree", "ptr", h)
     return false
+}
+
+; ---------------------------------------------------------------- Copycat and Humiliation
+; Copycat: their last move, mirrored, for as long as it's possible and doesn't lose anything big.
+Mirrored(m) => SubStr(m, 1, 1) (9 - SubStr(m, 2, 1)) SubStr(m, 3, 1) (9 - SubStr(m, 4, 1)) SubStr(m, 5)
+
+CopyMove(lines, foe) {
+    top := lines[1]
+    if (!Gm.moves.Length || top.val > 90000)
+        return top
+    want := Mirrored(Gm.moves[Gm.moves.Length]), seen := Been(&idle)
+    for x in lines
+        if (x.m = want) {
+            k := Letters(ApplyMove(Gm.board, x.m)) foe
+            if ((!seen.Has(k) || seen[k] < 2) && (top.val >= 300 ? x.val >= 200 && top.val - x.val <= 300 : top.val - x.val <= 130 && x.val >= -130))
+                return x
+        }
+    return top
+}
+
+; Humiliation: win first, then take every single piece, and only then checkmate.
+StripMove(lines, mine, foe) {
+    static worth := Map("p", 1, "n", 3, "b", 3, "r", 5, "q", 9, "k", 0)
+    top := lines[1], pick := top, left := 0, most := -99999
+    for q in Gm.board
+        left += q != "." && q != "k" && !!IsUpper(q) = (foe = "w")
+    seen := Been(&idle)
+    if (!left || top.val < 300 || idle >= 30 || Gm.moves.Length > 280)
+        return top
+    for x in lines {
+        if (x.val < 250 || x.mate && x.score = 1)
+            continue
+        got := Gm.board[Sq(SubStr(x.m, 3, 2)) + 1], after := ApplyMove(Gm.board, x.m), k := Letters(after) foe, times := seen.Has(k) ? seen[k] : 0
+        if (times >= 2)
+            continue
+        like := (got != "." ? 220 + worth[StrLower(got)] * 20 : Takes(x.m) ? 240 : 0) + (SubStr(x.m, 5) = "q" ? 90 : 0) - times * 90 - (Min(top.val, 1500) - Min(x.val, 1500)) / 12 + Swept(x.pv) * 45
+        for i, q in after {
+            if (q = "." || q = "k")
+                continue
+            hit := Cheapest(after, i - 1, !!IsUpper(q) = (mine = "w") ? foe : mine), kept := Cheapest(after, i - 1, !!IsUpper(q) = (mine = "w") ? mine : foe)
+            if (!!IsUpper(q) = (mine = "w"))
+                like -= hit ? 28 * (kept ? (hit = 100 ? 0 : Max(0, worth[StrLower(q)] - hit)) : worth[StrLower(q)]) : 0
+            else if hit
+                like += kept ? 10 : 34
+        }
+        if (like > most)
+            most := like, pick := x
+    }
+    return pick
+}
+
+; How many pieces I take if the game goes the way the engine expects.
+Swept(pv) {
+    b := Gm.board, n := 0
+    Loop Min(9, pv.Length) {
+        n += Mod(A_Index, 2) && b[Sq(SubStr(pv[A_Index], 3, 2)) + 1] != "."
+        b := ApplyMove(b, pv[A_Index])
+    }
+    return n
+}
+
+; ---------------------------------------------------------------- levels, records, the days, challenges
+ProfileStart() {
+    if (IniRead(Ini, "Profile", "XP", "") != "")
+        return
+    got := 0
+    for a in AwardList()
+        got += IniRead(Ini, "Awards", a[1], "") != ""
+    IniWrite(Format("{:08X}", Random(0, 0xFFFFFFFF)), Ini, "Profile", "Id")
+    n := Number(IniRead(GamesIni, "Games", "Last", 0))          ; what is still known about the games so far
+    if n
+        Loop 20 {
+            g := LoadGame(GamesIni, "Game" Mod(n - A_Index + 20, 20) + 1, 0)
+            if (!IsObject(g) || g.res = "")
+                continue
+            RecordCheck(g, GameFacts(g))
+            if (StrLen(g.at) >= 8)
+                DayAdd(SubStr(g.at, 1, 8), g.res)
+        }
+    IniWrite(Number(IniRead(Ini, "Stats", "Wins", 0)) * 100 + Number(IniRead(Ini, "Stats", "Draws", 0)) * 40 + Number(IniRead(Ini, "Stats", "Losses", 0)) * 20 + got * 50, Ini, "Profile", "XP")
+}
+
+XpNow() => Number(IniRead(Ini, "Profile", "XP", 0))
+XpFor(lvl) => 75 * lvl * (lvl - 1)                               ; all the XP it takes to be this level
+LevelOf(xp) => Max(1, Floor((1 + Sqrt(1 + xp * 4 / 75)) / 2 + 0.0000001))
+
+TitleOf(lvl) {
+    static names := [[1, "Pawn"], [3, "Pawn Pusher"], [5, "Knight Rider"], [8, "Bishop Basher"], [12, "Rook Enjoyer"], [16, "Queen Collector"], [20, "King Hunter"], [26, "Bot Bully"], [33, "Bot Slayer"], [40, "Checkmate Machine"], [50, "Grandmaster"], [75, "Final Boss"]]
+    out := ""
+    for n in names
+        out := lvl >= n[1] ? n[2] : out
+    return out
+}
+
+DayAdd(day, res) {
+    d := StrSplit(IniRead(Ini, "Days", day, "0|0|0"), "|"), i := res = "Wins" ? 1 : res = "Losses" ? 2 : 3
+    if (d.Length != 3)
+        d := [0, 0, 0]
+    d[i] := Number(d[i]) + 1, IniWrite(d[1] "|" d[2] "|" d[3], Ini, "Days", day)
+}
+
+PieceName(p, n := 2) => Map("p", "pawn", "n", "knight", "b", "bishop", "r", "rook", "q", "queen")[p] (n = 1 ? "" : "s")
+Best_(key) => Number(IniRead(Ini, "Records", key, 0))
+
+; The records this game broke, as lines for the popup.
+RecordCheck(g, f) {
+    out := []
+    if (g.res = "Wins" && g.fen = "" && f.moves && (!Best_("Fast") || f.moves < Best_("Fast"))) {
+        if Best_("Fast")
+            out.Push(["rec", "New record: won in " f.moves " moves", "It was " Best_("Fast") "."])
+        IniWrite(f.moves, Ini, "Records", "Fast")
+    }
+    for p, n in f.most
+        if (n > (p = "q" ? 1 : 2) && n > Best_(p)) {
+            out.Push(["rec", "New record: " n " " PieceName(p) " at once", Best_(p) ? "It was " Best_(p) "." : "Your first one."])
+            IniWrite(n, Ini, "Records", p)
+        }
+    return out
+}
+
+; Three a day, the same ones for everybody: [what, how it reads, how many times, XP].
+ChallengeAll() {
+    static list := [["win3", "Win 3 games", 3, 150], ["fast", "Win in 25 moves or less", 1, 120], ["rooks", "Have 4 rooks at once", 1, 150], ["army", "Win with an army", 1, 120], ["take", "Take 12 pieces in one game", 1, 100]
+        , ["rookmate", "Checkmate with a rook", 1, 130], ["promo", "Promote 3 pawns in one game", 1, 120], ["black", "Win as black", 1, 100], ["queen", "Win without losing your queen", 1, 100], ["pawns", "Win losing 3 pawns or less", 1, 120]
+        , ["troll", "Win with a Troll style", 1, 120], ["mean", "Win with an Aggressive style", 1, 100], ["white", "Win as white", 1, 100], ["bare", "Take every piece, then win", 1, 180], ["play5", "Play 5 games", 5, 120], ["run2", "Win 2 in a row", 1, 100]]
+    return list
+}
+
+ChallengeList(day := "") {
+    day := day = "" ? FormatTime(, "yyyyMMdd") : day, all := ChallengeAll(), n := DateDiff(day, "20260101", "Days"), out := [], same := IniRead(Ini, "Challenges", "Day", "") = day
+    Loop 3 {
+        c := all[Mod(Mod(n * 7 + (A_Index - 1) * 5, all.Length) + all.Length, all.Length) + 1]
+        out.Push({id: c[1], txt: c[2], need: c[3], xp: c[4], n: same ? Min(c[3], Number(IniRead(Ini, "Challenges", "N" A_Index, 0))) : 0})
+    }
+    return out
+}
+
+ChallengeHit(id, g, f, how, run) {
+    won := g.res = "Wins"
+    switch id {
+        case "win3": return won
+        case "fast": return won && g.fen = "" && f.moves <= 25
+        case "rooks": return f.most["r"] >= 4
+        case "army": return won && StyleNow(how) = "Armies"
+        case "take": return f.took >= 12
+        case "rookmate": return won && f.last = "r"
+        case "promo": return f.r + f.n + f.b + f.q >= 3
+        case "black": return won && g.my = "b"
+        case "white": return won && g.my = "w"
+        case "queen": return won && !f.queen
+        case "pawns": return won && g.fen = "" && f.pawns <= 3
+        case "troll": return won && StyleNow(how) = "Troll"
+        case "mean": return won && StyleNow(how) = "Aggressive"
+        case "bare": return won && f.bare
+        case "play5": return true
+        case "run2": return won && run >= 2
+    }
+    return false
+}
+
+; After every finished game: XP, records, today's challenges. Gives back what's worth a popup.
+Progress(g, how) {
+    f := GameFacts(g), won := g.res = "Wins", run := Number(IniRead(Ini, "Stats", "Streak", 0)), day := FormatTime(, "yyyyMMdd"), out := RecordCheck(g, f)
+    gain := won ? 100 + (how != "Normal" ? 20 : 0) + (f.moves <= 25 && g.fen = "" ? 25 : 0) + Min(50, 10 * (f.r + f.n + f.b + f.q)) + Max(0, Min(50, 5 * (run - 1))) : g.res = "Draws" ? 40 : 20
+    DayAdd(day, g.res), list := ChallengeList(day)
+    for i, c in list {
+        if (c.n < c.need && ChallengeHit(c.id, g, f, how, run)) {
+            c.n++
+            if (c.n = c.need)
+                gain += c.xp, out.Push(["day", "Challenge done: " c.txt, "+" c.xp " XP"])
+        }
+        IniWrite(c.n, Ini, "Challenges", "N" i)
+    }
+    IniWrite(day, Ini, "Challenges", "Day")
+    return {gain: gain, got: out}
+}
+
+; Puts the XP on. A new level goes in front of the rest.
+XpAdd(n, got) {
+    was := LevelOf(XpNow()), IniWrite(XpNow() + n, Ini, "Profile", "XP"), now := LevelOf(XpNow()), Gm.gain := n
+    if (now > was)
+        got.InsertAt(1, ["lvl", "Level " now "!", TitleOf(now) != TitleOf(was) ? "New title: " TitleOf(now) : TitleOf(now)])
+    LevelShow()
+}
+
+LevelShow() {
+    if (!IsObject(Ui) || !Ui.HasProp("lvl"))
+        return
+    xp := XpNow(), l := LevelOf(xp), a := XpFor(l), b := XpFor(l + 1)
+    Ui.lvl.Value := "  Level " l "  " Chr(0xB7) "  " TitleOf(l) "  " Chr(0xB7) "  " (Gm.HasProp("gain") && Gm.gain ? "+" Gm.gain " XP" : (b - xp) " XP to go")
+    Ui.lvlBar.Value := Round(1000 * (xp - a) / (b - a))
+}
+
+; How many of the army's pieces I have right now, and the most I ever had at once.
+CountShow() {
+    static armies := Map("Rook army", "r", "Knight army", "n", "Queen army", "q", "Bishop army", "b")
+    if (!IsObject(Ui) || !Ui.HasProp("count"))
+        return
+    how := GameStyle(), p := armies.Has(how) ? armies[how] : "r", n := 0, c := Gm.my = "w" ? StrUpper(p) : p, best := Best_(p)
+    for q in Gm.board
+        n += q == c
+    Ui.count.Value := Chr(Map("q", 0x265B, "r", 0x265C, "b", 0x265D, "n", 0x265E)[p]) " " (Gm.board.Length = 64 ? PieceName(p) " now: " n "    " : "") (n > (p = "q" ? 1 : 2) && n > best ? "new record!" : "record: " (best ? best : "none yet"))
+}
+
+; ---------------------------------------------------------------- skins for the boards and pieces I draw
+BoardSkin(T) {
+    static c := Map("Wood", ["E3C191", "9C6137"], "Green", ["EBECD0", "779556"], "Blue", ["DEE6EC", "6C8FAE"], "Purple", ["E8DDF7", "8A6BBE"], "Pink", ["FBE4EE", "DE86AB"], "Ice", ["F2FAFD", "9CCBDD"], "Night", ["58627A", "2C3346"], "Lava", ["F2B179", "A63A2B"])
+    return c.Has(BoardLook) ? {light: c[BoardLook][1], dark: c[BoardLook][2]} : {light: T.light, dark: T.dark}
+}
+
+; White's body and edge, black's body, edge and lines.
+PieceSkin() {
+    static c := Map("Classic", [0xFFFAFAFA, 0xFF262421, 0xFF3C3A37, 0xFF141414, 0xFF8A8A8A], "Gold and silver", [0xFFFFD257, 0xFF6B4A00, 0xFF8D97A8, 0xFF252B36, 0xFFE8EDF5], "Fire and ice", [0xFFBDEBFF, 0xFF12557A, 0xFFE5482D, 0xFF4A0D05, 0xFFFFC27A]
+        , "Neon", [0xFF5CFFC4, 0xFF053B2C, 0xFFB03CFF, 0xFF1D0433, 0xFFF0C8FF], "Candy", [0xFFFFF0F6, 0xFFC2447C, 0xFF7A4BC9, 0xFF2D1458, 0xFFFFB3D9], "Wood", [0xFFF0D2A0, 0xFF5A3516, 0xFF6B3E1E, 0xFF2A1506, 0xFFD9A56B], "Ghost", [0xFFFFFFFF, 0xFF7C8AA5, 0xFF1B1F2A, 0xFF000000, 0xFF6FE3FF])
+    return c[c.Has(PieceLook) ? PieceLook : "Classic"]
+}
+
+; ---------------------------------------------------------------- friends: a code with your stats in it, sent by hand
+MyStats() {
+    Num(sec, k) => Number(IniRead(Ini, sec, k, 0))
+    got := 0
+    for a in AwardList()
+        got += IniRead(Ini, "Awards", a[1], "") != ""
+    name := CleanName(IniRead(Ini, "Profile", "Name", ""))
+    return {id: IniRead(Ini, "Profile", "Id", "00000000"), xp: XpNow(), w: Num("Stats", "Wins"), l: Num("Stats", "Losses"), d: Num("Stats", "Draws"), run: Max(0, Num("Stats", "Best"), Num("Stats", "Streak")), fast: Best_("Fast"), rooks: Best_("r"), got: got, name: name = "" ? "Player" : name}
+}
+
+CleanName(s) => Trim(SubStr(RegExReplace(s, "[\x00-\x1F|=\[\]]"), 1, 16))
+WinRate(s) => s.w + s.l + s.d ? Round(100 * s.w / (s.w + s.l + s.d)) : 0
+
+CodeMake(s) {
+    txt := "1|" s.id "|" s.xp "|" s.w "|" s.l "|" s.d "|" s.run "|" s.fast "|" s.rooks "|" s.got "|" s.name, b := Buffer(StrPut(txt, "UTF-8")), StrPut(txt, b, "UTF-8"), out := "", sum := 7
+    Loop b.Size - 1
+        c := NumGet(b, A_Index - 1, "uchar"), out .= Format("{:02X}", c), sum := Mod(sum * 31 + c, 65521)
+    return "CHESS-" out Format("{:04X}", sum)
+}
+
+; A code somebody sent, anywhere in the text. "" when there's none, or when it isn't whole.
+CodeRead(txt) {
+    if !RegExMatch(txt, "i)CHESS-([0-9A-F]{40,400})", &m)
+        return ""
+    h := m[1], n := (StrLen(h) - 4) // 2, sum := 7
+    if Mod(StrLen(h), 2)
+        return ""
+    b := Buffer(n + 1, 0)
+    Loop n
+        c := Integer("0x" SubStr(h, A_Index * 2 - 1, 2)), NumPut("uchar", c, b, A_Index - 1), sum := Mod(sum * 31 + c, 65521)
+    if (sum != Integer("0x" SubStr(h, -4)))
+        return ""
+    p := StrSplit(StrGet(b, "UTF-8"), "|")
+    if (p.Length != 11 || p[1] != "1" || !(p[2] ~= "^[0-9A-F]{8}$"))
+        return ""
+    Loop 8
+        if !(p[A_Index + 2] ~= "^\d{1,8}$")
+            return ""
+    name := CleanName(p[11])
+    return {id: p[2], xp: Number(p[3]), w: Number(p[4]), l: Number(p[5]), d: Number(p[6]), run: Number(p[7]), fast: Number(p[8]), rooks: Number(p[9]), got: Number(p[10]), name: name = "" ? "Player" : name}
+}
+
+FriendList() {
+    out := []
+    for line in StrSplit(IniRead(Ini, "Friends", , ""), "`n", "`r")
+        if IsObject(s := CodeRead(SubStr(line, InStr(line, "=") + 1)))
+            out.Push(s)
+    return out
+}
+
+; Everyone with the most XP first, me among them.
+Ranking() {
+    all := FriendList(), me := MyStats(), me.me := true, all.Push(me), out := []
+    for s in all {
+        at := 1
+        while (at <= out.Length && out[at].xp >= s.xp)
+            at++
+        out.InsertAt(at, s)
+    }
+    return out
+}
+
+FriendAdd(txt) {
+    s := CodeRead(txt)
+    if !IsObject(s)
+        return "No friend code found. Copy the whole code they sent you first, then press this."
+    if (s.id = IniRead(Ini, "Profile", "Id", ""))
+        return "That's your own code. Send it to a friend!"
+    new := IniRead(Ini, "Friends", s.id, "") = "", IniWrite(CodeMake(s), Ini, "Friends", s.id)
+    return new ? s.name " is on your list now." : s.name "'s stats are up to date."
+}
+
+; ---------------------------------------------------------------- the profile window: stats, challenges, friends, share card
+ProfileOpen(say := "", *) {
+    global ProWin
+    at := "", say := IsObject(say) ? "" : say
+    try ProWin.GetPos(&wx, &wy), at := " x" wx " y" wy, ProWin.Destroy()
+    T := Ui.T, me := MyStats(), l := LevelOf(me.xp), W := Gui("+AlwaysOnTop +ToolWindow -DPIScale", "Chess Player - Profile"), ProWin := W, W.BackColor := T.bg
+    Btn(x, y, wide, label, fn, col := "", fg := "") {
+        W.SetFont("s10 Bold c" (fg = "" ? T.txt : fg), "Segoe UI"), c := W.AddText(Format("x{} y{} w{} h34 Center +0x200 Background{}", x, y, wide, col = "" ? T.btn : col), label), c.OnEvent("Click", fn)
+        return c
+    }
+    Head(x, y, txt) => (W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText(Format("x{} y{} w330", x, y), txt))
+    W.SetFont("s14 Bold c" T.txt, "Segoe UI")
+    e := W.AddEdit("x22 y18 w230 h32 -E0x200 Limit16 Background" T.card, me.name = "Player" ? "" : me.name), SendMessage(0x1501, 1, StrPtr("Your name"), e)
+    e.OnEvent("Change", (c, *) => IniWrite(CleanName(c.Value), Ini, "Profile", "Name"))
+    W.SetFont("s10 Bold c" T.acc), W.AddText("x264 y25 w100 Right", "Level " l)
+    W.SetFont("s10 Norm c" T.txt), W.AddText("x22 y58 w342", TitleOf(l) "  " Chr(0xB7) "  " me.xp - XpFor(l) " of " XpFor(l + 1) - XpFor(l) " XP to level " l + 1)
+    W.AddProgress(Format("x22 y80 w342 h8 Range0-1000 c{} Background{}", T.acc, T.line), Round(1000 * (me.xp - XpFor(l)) / (XpFor(l + 1) - XpFor(l))))
+    for i, b in [["WIN RATE", WinRate(me) "%"], ["WINS", me.w], ["BEST STREAK", me.run], ["FASTEST WIN", me.fast ? me.fast " moves" : "-"], ["MOST ROOKS", me.rooks ? me.rooks : "-"], ["ACHIEVEMENTS", me.got "/" AwardList().Length]] {
+        x := 22 + Mod(i - 1, 3) * 116, y := 102 + (i - 1) // 3 * 58
+        W.AddText(Format("x{} y{} w110 h52 Background{}", x, y, T.card)), W.SetFont("s7 Bold c" T.dim), W.AddText(Format("x{} y{} w100 h14 BackgroundTrans", x + 8, y + 6), b[1])
+        W.SetFont("s14 Bold c" T.txt), W.AddText(Format("x{} y{} w100 h26 BackgroundTrans", x + 8, y + 20), b[2])
+    }
+    Head(22, 226, "THE LAST 14 DAYS")
+    pic := W.AddPicture("x22 y244 w342 h150"), bg := GBegin(342, 150), DayGraph(bg[2], 342, 150, T), GEnd(pic, bg)
+    Btn(22, 408, 168, "SHARE CARD", (*) => (Done_(CardSave())), "1E7A52", "FFFFFF"), Btn(196, 408, 168, "ACHIEVEMENTS", AwardsOpen)
+    Head(388, 20, "TODAY'S CHALLENGES")
+    for i, c in ChallengeList() {
+        y := 40 + (i - 1) * 40, ok := c.n >= c.need
+        W.SetFont("s15 Norm c" (ok ? T.acc : T.line), "Segoe UI Symbol"), W.AddText(Format("x388 y{} w26 h30 +0x200", y), Chr(ok ? 0x2714 : 0x25CB))
+        W.SetFont("s10 Bold c" (ok ? T.dim : T.txt), "Segoe UI"), W.AddText(Format("x418 y{} w230 h18", y), c.txt)
+        W.SetFont("s9 Norm c" T.dim), W.AddText(Format("x418 y{} w230 h17", y + 17), ok ? "Done, +" c.xp " XP" : (c.need > 1 ? c.n " of " c.need "  " Chr(0xB7) "  " : "") c.xp " XP")
+    }
+    Head(388, 170, "YOU AND YOUR FRIENDS")
+    W.SetFont("s8 Norm c" T.dim)
+    for p in [[388, 150, "NAME"], [544, 44, "LEVEL"], [596, 40, "WINS"], [640, 46, "WIN %"], [688, 46, "ROOKS"]]
+        W.AddText(Format("x{} y190 w{}", p[1], p[2]), p[3])
+    W.SetFont("s10 Norm c" T.txt), all := Ranking()
+    lv := W.AddListView("x386 y208 w350 h150 -Hdr -Multi -E0x200 +0x4 +LV0x10000 Background" T.card, ["n", "l", "w", "p", "r", "id"])
+    for i, s in all
+        lv.Add(, i ".  " s.name (s.HasProp("me") ? " (you)" : ""), LevelOf(s.xp), s.w, WinRate(s), s.rooks ? s.rooks : "-", s.HasProp("me") ? "" : s.id)
+    for i, wide in [156, 50, 44, 48, 34, 0]
+        lv.ModifyCol(i, wide)
+    Btn(388, 366, 110, "COPY MY CODE", (*) => (A_Clipboard := CodeMake(MyStats()), Done_("Copied. Send it to a friend: they copy it and press ADD FRIEND.")))
+    Btn(506, 366, 110, "ADD FRIEND", (*) => ProfileOpen(FriendAdd(A_Clipboard)), "1E7A52", "FFFFFF")
+    Btn(624, 366, 112, "REMOVE", (*) => Gone_())
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), line := W.AddText("x388 y406 w348 h40", say != "" ? say : all.Length > 1 ? "To update someone, copy their newest code and press ADD FRIEND." : "Got a code from a friend? Copy it, then press ADD FRIEND.")
+    Done_(txt) => line.Value := txt
+    Gone_() {
+        r := lv.GetNext(), id := r ? lv.GetText(r, 6) : ""
+        if (id = "")
+            return Done_("Click a friend in the list first.")
+        name := RegExReplace(lv.GetText(r, 1), "^\d+\.\s+")
+        IniDelete(Ini, "Friends", id), ProfileOpen(name " is off your list.")
+    }
+    W.OnEvent("Escape", (*) => W.Destroy()), W.Show("w758 h460" at), e.Focus(), SendMessage(0xB1, -1, 0, e), DllCall("SetFocus", "ptr", lv.Hwnd)
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", W.Hwnd, "uint", 20, "int*", 1, "uint", 4)
+}
+
+; Wins go up, losses go down, a day per bar.
+DayGraph(gr, W, H, T) {
+    days := [], top := 1, low := 1
+    Loop 14 {
+        d := FormatTime(DateAdd(A_Now, A_Index - 14, "Days"), "yyyyMMdd"), p := StrSplit(IniRead(Ini, "Days", d, "0|0|0"), "|"), won := p.Length = 3 ? Number(p[1]) : 0, lost := p.Length = 3 ? Number(p[2]) : 0
+        days.Push([won, lost, d]), top := Max(top, won), low := Max(low, lost)
+    }
+    GFill(gr, Argb(T.card), 0, 0, W, H), room := H - 54, unit := room / (top + low), mid := 26 + top * unit, step := (W - 16) / 14
+    GFill(gr, Argb(T.dim, 120), 8, mid, W - 16, 1)
+    for i, d in days {
+        x := 8 + (i - 1) * step + step * 0.2, wide := step * 0.6
+        if d[1]
+            GFill(gr, Argb("4DF0A0"), x, mid - d[1] * unit, wide, d[1] * unit - 1), GText(gr, String(d[1]), x - 10, mid - d[1] * unit - 15, wide + 20, 14, Argb(T.txt), 10)
+        if d[2]
+            GFill(gr, Argb("FF6B6B"), x, mid + 2, wide, d[2] * unit - 1), GText(gr, String(d[2]), x - 10, mid + d[2] * unit + 1, wide + 20, 13, Argb(T.txt), 10)
+    }
+    GText(gr, "won (up)", 10, 5, 70, 14, Argb("4DF0A0"), 10, , 0), GText(gr, "lost (down)", 66, 5, 80, 14, Argb("FF6B6B"), 10, , 0), GText(gr, "today", W - 58, H - 13, 50, 12, Argb(T.dim), 10, , 2), GText(gr, FormatTime(days[1][3], "d MMM"), 8, H - 13, 60, 12, Argb(T.dim), 10, , 0)
+}
+
+; A picture of my stats, saved and put on the clipboard.
+CardDraw() {
+    LoadLast(), T := Ui.T, s := MyStats(), l := LevelOf(s.xp), W := 900, H := 480, bg := GBegin(W, H), gr := bg[2], g := LastG, b := StartBoard()
+    GFill(gr, Argb(T.bg), 0, 0, W, H), GFill(gr, Argb(T.acc), 0, 0, W, 6)
+    GText(gr, s.name, 36, 30, 480, 50, Argb(T.txt), 36, , 0)
+    GText(gr, "Level " l "  " Chr(0xB7) "  " TitleOf(l), 38, 80, 480, 30, Argb(T.acc), 20, , 0)
+    GFill(gr, Argb(T.line), 38, 116, 450, 10), GFill(gr, Argb(T.acc), 38, 116, Max(4, 450 * (s.xp - XpFor(l)) / (XpFor(l + 1) - XpFor(l))), 10)
+    for i, x in [["WINS", s.w], ["WIN RATE", WinRate(s) "%"], ["BEST STREAK", s.run], ["FASTEST WIN", s.fast ? s.fast " moves" : "-"], ["MOST ROOKS", s.rooks ? s.rooks : "-"], ["ACHIEVEMENTS", s.got "/" AwardList().Length]] {
+        cx := 38 + Mod(i - 1, 2) * 230, cy := 146 + (i - 1) // 2 * 92
+        GFill(gr, Argb(T.card), cx, cy, 220, 82), GText(gr, x[1], cx + 14, cy + 12, 200, 16, Argb(T.dim), 13, , 0), GText(gr, String(x[2]), cx + 14, cy + 30, 200, 40, Argb(T.txt), 30, , 0)
+    }
+    GText(gr, "Chess Player " ChessVer "  " Chr(0xB7) "  against bots", 38, 434, 450, 20, Argb(T.dim), 14, , 0)
+    GFill(gr, Argb(T.line), 517, 33, 350, 350), DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", 520, "float", 36, "int", 0)
+    BoardDraw(gr, IsObject(g) ? CardBoard(g) : b, IsObject(g) && g.flip, 43, T), DllCall("gdiplus\GdipResetWorldTransform", "ptr", gr)
+    GText(gr, IsObject(g) ? "My last game  " Chr(0xB7) "  " g.style "  " Chr(0xB7) "  " (g.res = "Wins" ? "won in " (g.moves.Length + 1) // 2 " moves" : g.res = "Losses" ? "lost" : g.res = "Draws" ? "draw" : "stopped") : "Ready to play", 517, 394, 350, 24, Argb(T.txt), 15)
+    return bg
+}
+CardBoard(g) {
+    b := g.start
+    for m in g.moves
+        b := ApplyMove(b, m)
+    return b
+}
+
+CardSave() {
+    dir := A_ScriptDir "\Chess Cards", file := dir "\Chess card " FormatTime(, "yyyy-MM-dd HH-mm-ss") ".png"
+    DirCreate(dir), bg := CardDraw(), id := Buffer(16), DllCall("ole32\CLSIDFromString", "wstr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "ptr", id)
+    bad := DllCall("gdiplus\GdipSaveImageToFile", "ptr", bg[1], "wstr", file, "ptr", id, "ptr", 0)
+    DllCall("gdiplus\GdipDeleteGraphics", "ptr", bg[2]), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
+    if bad
+        return "Couldn't make the picture (" bad ")."
+    return ClipFile(file) ? "Card copied. Press Ctrl+V in Discord to send it." : "Card saved in the Chess Cards folder."
 }
 
 ; ---------------------------------------------------------------- updates
@@ -3749,7 +4165,7 @@ UiSettings(*) {
     d := S.AddDropDownList("w300 Choose" ls, lvN), d.OnEvent("Change", (c, *) => UiSet("Skill", levels[c.Value]))
 
     UiSetLabel(S, T, "PLAY STYLE")
-    says := ["Normal (just the best move)", "Aggressive (checks, attacks, sacrifices)", "Troll (silly opening, then the king walks)", "Armies (turns every pawn into one piece)", "Special (speedrun, pacifist, random)"], st := 1
+    says := ["Normal (just the best move)", "Aggressive (checks, attacks, sacrifices)", "Troll (silly opening, then the king walks)", "Armies (turns every pawn into one piece)", "Special (speedrun, pacifist, humiliation, random)"], st := 1
     for i, v in PlayStyles
         st := v = PlayStyle ? i : st
     d := S.AddDropDownList("w300 Choose" st, says), d.OnEvent("Change", (c, *) => (UiSet("Style", PlayStyles[c.Value]), Kinds_()))
@@ -3757,7 +4173,7 @@ UiSettings(*) {
     S.SetFont("s8 Bold c" T.dim, "Segoe UI"), kl := S.AddText("xm w300 y+16", "WHAT KIND"), S.SetFont("s10 Norm c000000")
     kd := S.AddDropDownList("w300", ["-"]), kd.OnEvent("Change", (c, *) => UiSet("Kind", c.Value)), d.GetPos(, &dy), kd.GetPos(, &ky), open := true
     Kinds_() {                                                  ; the kinds of the style that's picked. Without any it's gone, and the rest moves up
-        static more := Map("Mix", "Mix (a bit of everything)", "Attack", "Attack (goes for the king)", "Checks", "Checks (checks whenever it can)", "Sacrifice", "Sacrifice (gives pieces away)", "Pawn storm", "Pawn storm (pushes pawns at the king)", "Silly opening", "Silly opening (then plays for real)", "King walk", "King walk (the king goes for a stroll)"
+        static more := Map("Mix", "Mix (a bit of everything)", "Attack", "Attack (goes for the king)", "Checks", "Checks (checks whenever it can)", "Sacrifice", "Sacrifice (gives pieces away)", "Pawn storm", "Pawn storm (pushes pawns at the king)", "Silly opening", "Silly opening (then plays for real)", "King walk", "King walk (the king goes for a stroll)", "Copycat", "Copycat (copies the bot's moves)", "Humiliation", "Humiliation (takes everything, then mate)"
             , "Rook army", "Rook army (every pawn a rook, then mate)", "Knight army", "Knight army (every pawn a knight, then mate)", "Queen army", "Queen army (every pawn a queen, then mate)", "Bishop army", "Bishop army (every pawn a bishop, then mate)", "Speedrun", "Speedrun (mate as fast as it can)", "Pacifist", "Pacifist (takes as little as it can)", "Random", "Random (another one every game)")
         has := StyleKinds.Has(PlayStyle)
         if has {
@@ -3798,9 +4214,18 @@ UiSettings(*) {
         names.Push(name), cur := name = UiTheme ? A_Index : cur
     UiSetLabel(S, T, "LOOK")
     d := S.AddDropDownList("w300 Choose" cur, names), d.OnEvent("Change", (c, *) => UiSet("Theme", c.Text))
+    Pick(list, now) {
+        for i, v in list
+            if (v = now)
+                return i
+        return 1
+    }
+    Two("BOARD SKIN", "PIECE SKIN")
+    looks := ["Theme", "Wood", "Green", "Blue", "Purple", "Pink", "Ice", "Night", "Lava"], d := S.AddDropDownList("xm w145 Choose" Pick(looks, BoardLook), looks), d.OnEvent("Change", (c, *) => UiSet("BoardLook", c.Text))
+    looks := ["Classic", "Gold and silver", "Fire and ice", "Neon", "Candy", "Wood", "Ghost"], d := S.AddDropDownList("x+10 yp w145 Choose" Pick(looks, PieceLook), looks), d.OnEvent("Change", (c, *) => UiSet("PieceLook", c.Text))
 
     S.SetFont("s10 Bold c" T.txt, "Segoe UI")
-    b := S.AddText(Format("w300 h34 y+24 Center +0x200 Background{}", T.btn), "DONE")
+    b := S.AddText(Format("xm w300 h34 y+24 Center +0x200 Background{}", T.btn), "DONE")
     b.OnEvent("Click", (*) => S.Destroy())
     S.OnEvent("Escape", (*) => S.Destroy())
     x := "", y := ""
@@ -3832,8 +4257,12 @@ UiSetLabel(S, T, txt) {
 }
 
 UiSet(key, val) {
-    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin
+    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook
     switch key {
+        case "BoardLook", "PieceLook":
+            key = "BoardLook" ? (BoardLook := val) : (PieceLook := val), UiBoard()
+            if GameOpen()
+                IsObject(LastG) ? ReplayTo(GameWin.at) : ReplayFill()
         case "ThinkTime": ThinkTime := val
         case "ThinkMin": ThinkMin := val
         case "ThinkMax": ThinkMax := val
@@ -3910,16 +4339,13 @@ UiShow(s, mate, depth, mine, theirs) {
     Gm.mine := mine, Gm.theirs := theirs, Gm.show := [s, mate, depth, mine, theirs]
     if !IsObject(Ui)
         return
-    if mate {
-        txt := "#" (s > 0 ? "" : "-") Abs(s), pct := s > 0 ? 1000 : 0
-    } else {
-        txt := (s >= 0 ? "+" : "") Format("{:.2f}", s / 100)
-        x := s / 450, ex := Exp(Max(-20, Min(20, 2 * x)))
-        pct := Round(500 + 500 * (ex - 1) / (ex + 1))
-    }
+    if mate
+        txt := s > 0 ? "MATE " Abs(s) : "0%", pct := s > 0 ? 1000 : 0
+    else
+        pct := Round(Chance(s) * 10), txt := Max(1, Min(99, Round(pct / 10))) "%"
     Ui.eval.SetFont("c" ((mate ? s > 0 : s > 30) ? Ui.col.acc : (mate ? s < 0 : s < -30) ? "FF6B6B" : Ui.col.txt))
     Ui.eval.Value := txt
-    Ui.evalLbl.Value := "YOUR EVAL" (depth ? "  " Chr(0xB7) "  D" depth : "")
+    Ui.evalLbl.Value := "WIN %" (depth ? "  " Chr(0xB7) "  D" depth : "")
     Ui.best.Value := mine = "" ? "-" : UiMoveText(mine)
     Ui.theirs.Value := theirs = "" ? "-" : UiMoveText(theirs)
     Ui.bar.Opt(Gm.my = "w" ? "cF2F2F2 Background2A2E38" : "c2A2E38 BackgroundF2F2F2")
@@ -3942,7 +4368,7 @@ UiBoard() {
         Loop 64
             board.Push(".")
     }
-    BoardPic(Ui.boardPic, board, Gm.flip, 36, Ui.T, opt)
+    BoardPic(Ui.boardPic, board, Gm.flip, 36, Ui.T, opt), CountShow()
 }
 
 ; ---------------------------------------------------------------- drawing (GDI+): boards with solid pieces, arrows, move icons
@@ -4027,9 +4453,9 @@ GPiece(gr, fam, pc, x, y, s) {
         pa.Push(onePath)
     }
     DllCall("gdiplus\GdipDeleteStringFormat", "ptr", fmt)
-    edge := white ? 0xFF262421 : 0xFF141414, body := white ? 0xFFFAFAFA : 0xFF3C3A37
+    c := PieceSkin(), edge := c[white ? 2 : 4], body := c[white ? 1 : 3]
     GPath(gr, pa[1], edge, s * 0.09), GPath(gr, pa[1], body, s * 0.04), GPath(gr, pa[1], body)
-    GPath(gr, pa[2], white ? edge : 0xFF8A8A8A)
+    GPath(gr, pa[2], white ? edge : c[5])
     if !white
         GPath(gr, pa[1], edge, s * 0.03)
     for onePath in pa
@@ -4044,7 +4470,7 @@ BoardDraw(gr, board, flip, S, T, opt := "") {
     static fam := 0
     if !fam
         DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI Symbol", "ptr", 0, "ptr*", &fam)
-    hi := IsObject(opt) && opt.HasProp("hi") ? opt.hi : Map()
+    hi := IsObject(opt) && opt.HasProp("hi") ? opt.hi : Map(), T := BoardSkin(T)
     Loop 64 {
         i := A_Index - 1, f := Mod(i, 8), r := i // 8, light := Mod(f + r, 2) = 1
         x := (flip ? 7 - f : f) * S, y := (flip ? r : 7 - r) * S

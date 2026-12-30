@@ -1,3 +1,3 @@
-3.5.2
-f60016b9db13edd510155aaf11138049964666bbe69b02ca54981bcad3bfb7ab
-Every play style now sticks to the think time you set. Speedrun doesn't take longer than the others any more.
+3.6
+a3e89424f42084e3dbbf6582fcaba7294d2c8d3ad92056bbc4bce22be5e7c56d
+New styles (Humiliation and Copycat), levels, daily challenges, skins, a stats page and friends.
