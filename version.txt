@@ -1,3 +1,3 @@
-4.6.1
-32d96e1235f155bf37571b5b889524433e1b774fb5793db448841b4e5f3797a3
-New Elo levels: 1250, 1500, 2000, 2500 and 3000, set to match Stockfish's own Elo scale. Your old level moves to the closest new one.
+4.6.2
+8004b145b21f85695d4363b71a30ced3b2e969193531cb38f129b78ed3a16d25
+Max is back as a sixth strength button, next to 1250, 1500, 2000, 2500 and 3000.

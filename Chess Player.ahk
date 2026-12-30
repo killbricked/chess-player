@@ -15,7 +15,7 @@
 ThinkTime  := 3000    ; ms the engine thinks per move if no range is saved (more = stronger; it uses all CPU cores)
 ThinkMin   := 3000    ; ms - shortest think time (each move picks a random time between Min and Max)
 ThinkMax   := 3000    ; ms - longest think time
-SkillLevel := 14      ; 0 (weak) .. 20 (full strength); the buttons are in SkillSteps
+SkillLevel := 20      ; 0 (weak) .. 20 (full strength); the buttons are in SkillSteps
 DragMoves  := false   ; true = drag pieces instead of click-click
 ClickGap   := 80      ; ms between the two clicks of a move
 StuckMins  := 5       ; auto queue: no move for this many minutes = the game is over   (0 = never)
@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.6.1"
+ChessVer := "4.6.2"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -3027,10 +3027,10 @@ StylePage() {
 }
 
 ; ---------------------------------------------------------------- page: gameplay
-SkillSteps() => [0, 2, 4, 7, 14]                                ; 1250, 1500, 2000, 2500, 3000 on Stockfish's own scale
+SkillSteps() => [0, 2, 4, 7, 14, 20]                                ; 1250, 1500, 2000, 2500, 3000 on Stockfish's own scale, Max
 ; A level from before 4.6.1 becomes the closest one there is now.
 SkillNear(n) {
-    best := 14
+    best := 20
     for v in SkillSteps()
         best := Abs(n - v) < Abs(n - best) ? v : best
     return best
@@ -3040,7 +3040,7 @@ GameplayPage() {
     W := PageStart("gameplay", 880, 720), T := Ui.T, PageHead(W, "Gameplay", "How strong it is, how fast it goes, and how it helps you."), ls := 5, X := 356, WW := 484
     for i, v in levels
         ls := Abs(SkillLevel - v) < Abs(SkillLevel - levels[ls]) ? i : ls
-    RowMake(W, 84, "Strength", "About this Elo. 3000 is the strongest.", 54), Chips(W, X, 93, WW, 36, ["1250", "1500", "2000", "2500", "3000"], ls, (i) => UiSet("Skill", levels[i]))
+    RowMake(W, 84, "Strength", "About this Elo. Max never goes easy.", 54), Chips(W, X, 93, WW, 36, ["1250", "1500", "2000", "2500", "3000", "Max"], ls, (i) => UiSet("Skill", levels[i]))
 
     RowMake(W, 144, "Think time", "In between these. Common moves go faster.", 54), says := []
     for i, key in ["ThinkMin", "ThinkMax"] {
