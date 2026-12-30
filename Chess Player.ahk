@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.2.3"
+ChessVer := "4.3.1"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -59,6 +59,8 @@ Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 or 3 = trash ta
 LastG := "", GameWin := "", ProWin := "", GamesIni := A_ScriptDir "\Chess Games.ini", MomIni := A_ScriptDir "\Chess Moments.ini"
 BigWin := Number(IniRead(Ini, "Settings", "BigWin", 1))     ; the big CHECKMATE on the screen
 StuckMins := Number(IniRead(Ini, "Settings", "StuckMins", StuckMins))      ; how long the auto queue waits
+ClockMins := Number(IniRead(Ini, "Settings", "Clock", 0))     ; the chess clock: minutes for the whole game, 0 = off
+Ck := {on: ClockMins > 0, left: ClockMins * 60000, at: 0, gave: 0, lag: 800}
 BoardLook := IniRead(Ini, "Settings", "BoardLook", "Theme"), PieceLook := IniRead(Ini, "Settings", "PieceLook", "Classic")      ; how I draw the boards and pieces
 QueueOn := Number(IniRead(Ini, "Settings", "Queue", 0))      ; 1 = start the next bot game by itself
 QBtns := QueueLoad()
@@ -72,7 +74,7 @@ Themes := Map(
     "Lichess", {bg: "161512", card: "262421", line: "3A3835", txt: "DDDDDD", dim: "999999", acc: "3692E7", btn: "34322E", btnH: "44423D"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
 ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
-Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: ""}
+Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false}
 Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
 Ui := ""
@@ -140,7 +142,13 @@ MarkCorner() {
         return
     }
     Say("Finding the squares...")
-    snapped := SnapBoard(), FixMark()
+    Gm.mark := true
+    try {
+        if PanelSeen()
+            Sleep 80
+        snapped := SnapBoard(), FixMark()
+    } finally
+        Gm.mark := false
     for k in ["X", "Y", "W", "H"]
         IniWrite Brd.%k%, Ini, "Board", k
     Gm.bgSet := ""
@@ -192,6 +200,8 @@ ToggleRun() {
     Gm.running := true, Gm.quit := false
     try UiClear()
     UiRun()
+    if PanelSeen()                                              ; out of my own pictures before the first one
+        Sleep 80
     SetTimer GameLoop, -1
 }
 
@@ -202,7 +212,7 @@ GameLoop() {
         try PlayGame()
         catch as e
             msg := "Stopped: " e.Message, Note("Stopped: " e.Message " (line " e.Line ") " Gm.why), Say(msg)
-        Gm.play := false, Gm.busy := false
+        Gm.play := false, Gm.busy := false, ClockStop()
         try LearnFromGame()
         try KeepGame()
         catch as e
@@ -219,7 +229,7 @@ GameLoop() {
         Gm.games++
     }
     Gm.running := false, Gm.loop := false
-    UiRun()
+    UiRun(), PanelSeen()
 }
 
 ; ---------------------------------------------------------------- auto queue: the next bot game by itself
@@ -494,8 +504,8 @@ PlayGame() {
     if IsObject(Gm.resume)
         played := ResumeGame()
     else
-        Gm.roll := "", SetupGame()
-    GameStyle()
+        Gm.roll := "", SetupGame(), Gm.clock := ""
+    GameStyle(), ClockNew(Gm.clock), Gm.clock := ""
     Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := "", Gm.gain := 0
     UiBoard(), UiMoves(), UiInfo()
     Say((PlayMode = "Manual" ? "You are " : "Playing ") (Gm.my = "w" ? "white" : "black") ". F12 = stop")
@@ -511,7 +521,7 @@ PlayGame() {
             return
         }
         if (Turn() = Gm.my) {
-            Say("Thinking...")
+            Say("Thinking..."), ClockGo()
             logged := false, key := BoardFen(Gm.board) " " Gm.my, avoid := [], allowed := ""
             if LearnOn {
                 for m in LearnedMoves(key)
@@ -529,7 +539,7 @@ PlayGame() {
                 Say("Only one legal move")
                 Sleep 150
             } else {
-                best := StyleMove(Random(Min(ThinkMin, ThinkMax), Max(ThinkMin, ThinkMax)), Trim(allowed), legal)
+                best := StyleMove(ClockThink(Random(Min(ThinkMin, ThinkMax), Max(ThinkMin, ThinkMax))), Trim(allowed), legal)
                 if (best != "")
                     logged := true, Gm.log.Push([key, best, Eng.mate ? (Eng.score > 0 ? 10000 : -10000) : Eng.score])
                 quiet := PlayMode = "Manual" && HintMode != 2   ; don't give the move away
@@ -581,6 +591,7 @@ PlayGame() {
                 PlayMove(best)
                 reply := WaitForMine(best, next)
             }
+            ClockStop(reply != "no")
             if !Gm.running
                 return
             if (reply = "no") {
@@ -736,6 +747,7 @@ StartFrom(board, flip) {
 
 ; Lost track: read the whole board again and carry on from there.
 Resync() {
+    ClockStop()
     Note("Lost track. I had " BoardFen(Gm.board) " and saw " ReadPieces() " " Gm.why)
     SavePicture("lost track"), Say("Lost track - reading the board again...")
     was := 0, now := 0
@@ -1885,7 +1897,7 @@ WaitForOpponent(legal) {
 SetMode(v) {
     global PlayMode := v
     IniWrite v, Ini, "Settings", "Mode"
-    HideHint(), UiMode()
+    HideHint(), UiMode(), ClockShow()
     Say(v = "Manual" ? "Manual: I show you the move, you play it." : "Automatic: I play the moves for you.")
 }
 
@@ -2705,7 +2717,7 @@ UiInit() {
     Ui.SetFont("s24 c" T.acc, T.iconFont), Ui.AddText("x20 y18 w44 h46 +0x200 BackgroundTrans", T.icon)
     Ui.SetFont("s13 Bold c" T.txt, "Segoe UI"), Ui.AddText("x66 y20 w140 h24 BackgroundTrans", T.title)
     Ui.SetFont("s8 Norm c" T.dim), Ui.AddText("x67 y44 w130 h16 BackgroundTrans", "version " ChessVer)
-    for i, b in [["home", 0x2302, "Home"], ["style", 0x265E, "Play style"], ["gameplay", 0x2699, "Gameplay"], ["theme", 0x25D0, "Theme"], ["profile", 0x265A, "Profile"], ["games", 0x25B7, "Games"], ["awards", 0x2606, "Achievements"], ["other", 0x2261, "Other"]] {
+    for i, b in [["home", 0x2302, "Home"], ["style", 0x265E, "Play style"], ["gameplay", 0x2699, "Gameplay"], ["theme", 0x25D0, "Theme"], ["profile", 0x265A, "Profile"], ["games", 0x25B7, "Games"], ["openings", 0x265F, "Openings"], ["awards", 0x2606, "Achievements"], ["other", 0x2261, "Other"]] {
         Ui.SetFont("s12 Bold c" T.dim, "Segoe UI Symbol")
         c := UiBtn(Ui, 10, 80 + (i - 1) * 50, 190, 44, "    " Chr(b[2]) "    " b[3], NavGo.Bind(b[1]), T.card, T.btnH), c.Opt("-Center"), Ui.nav[b[1]] := c
     }
@@ -2715,7 +2727,7 @@ UiInit() {
     Ui.SetFont("s9 Bold c" T.txt), UiBtn(Ui, 20, 668, 170, 34, "SMALL WINDOW", (*) => UiSmall(true), T.btn, T.btnH)
 
     HomeMake(T), MiniMake(T)
-    UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), LevelShow(), PageShow(Ui.home)
+    UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), ClockShow(), LevelShow(), PageShow(Ui.home)
     if Locked()
         LoginOpen()
     UiStatus(Brd.w ? "Ready. Press " T.go " when a bot game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
@@ -2783,6 +2795,7 @@ NavGo(name, *) {
         case "theme": ThemePage()
         case "profile": ProfileOpen()
         case "games": GamesMine()
+        case "openings": OpeningsPage()
         case "awards": AwardsOpen()
         case "other": OtherPage()
     }
@@ -2806,7 +2819,7 @@ HomeMake(T) {
     W.SetFont("s16 Bold c4DF0A0", "Consolas"), Ui.best := W.AddText("x564 y210 w146 h32", "-")
     W.SetFont("s16 Bold cFF6B6B"), Ui.theirs := W.AddText("x714 y210 w146 h32", "-")
 
-    W.SetFont("s9 Bold c" T.dim, "Segoe UI"), W.AddText("x564 y256 w292 h18", "MOVES")
+    W.SetFont("s9 Bold c" T.dim, "Segoe UI"), W.AddText("x564 y256 w120 h18", "MOVES"), W.SetFont("s12 Bold c" T.txt), Ui.clock := W.AddText("x694 y251 w162 h23 Right", ""), Ui.clock.col := ""
     W.SetFont("s12 Norm c" T.txt, "Consolas"), Ui.moves := W.AddEdit("x564 y276 w292 h194 ReadOnly -E0x200 -VScroll Background" T.card, "")
     W.SetFont("s12 Bold c4DF0A0", "Segoe UI"), Ui.wins := UiBtn(W, 564, 486, 92, 40, "", (*) => AddResult("Wins"), T.card, T.btnH)
     W.SetFont("cFF6B6B"), Ui.losses := UiBtn(W, 664, 486, 92, 40, "", (*) => AddResult("Losses"), T.card, T.btnH)
@@ -2900,19 +2913,20 @@ GameplayPage() {
     }
     W.SetFont("s10 Norm c" T.dim), W.AddText(Format("x{} y153 w28 h36 Center +0x200 BackgroundTrans", X + 228), "to"), Times_()
 
-    RowMake(W, 204, "Who moves", "F10 swaps this while you play.", 54), Chips(W, X, 213, WW, 36, ["It plays for me", "I play, it helps"], PlayMode = "Manual" ? 2 : 1, (i) => SetMode(i = 2 ? "Manual" : "Auto"))
-    RowMake(W, 264, "Help when you play", "F8 shows more of a hint.", 54), Chips(W, X, 273, WW, 36, ["Everything", "Only moves", "Small hint", "Wait for F8"], HintMode = 2 ? (Extras & 3 ? 1 : 2) : HintMode = 1 ? 3 : 4, (i) => (UiSet("Hints", [2, 2, 1, 3][i]), UiSet("Extras", [3, 0, 3, 3][i])))
-    RowMake(W, 324, "Mouse speed", "How fast it moves to a piece.", 54), Chips(W, X, 333, WW, 36, ["Instant", "Fast", "Normal", "Slow"], MouseSpeed + 1, (i) => UiSet("MouseSpeed", i - 1))
-    RowMake(W, 384, "Move pieces by", "Pick what works on your site.", 54), Chips(W, X, 393, WW, 36, ["Clicking", "Dragging"], DragMoves ? 2 : 1, (i) => UiSet("Drag", i = 2))
-    RowMake(W, 444, "Learn from losses", "Won't lose the same way twice.", 54), Chips(W, X, 453, WW, 36, ["On", "Off"], LearnOn ? 1 : 2, (i) => UiSet("Learn", i = 1 ? 1 : 0))
-    n := QBtns.Length, RowMake(W, 504, "Auto queue", n ? n " button" (n = 1 ? "" : "s") " saved. F9 adds one." : "Hover the Rematch button, press F9.", 54)
-    Chips(W, X, 513, 314, 36, ["On", "Off"], QueueOn ? 1 : 2, (i) => (i = 1) != !!QueueOn ? QueueToggle() : 0)
-    W.SetFont("s10 Bold c" T.txt), UiBtn(W, X + 322, 513, 162, 36, "CLEAR BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
+    RowMake(W, 204, "Chess clock", "Its time for a whole game.", 54), Chips(W, X, 213, WW, 36, ["Off", "3 min", "5 min", "10 min"], ClockMins = 3 ? 2 : ClockMins = 5 ? 3 : ClockMins = 10 ? 4 : 1, (i) => UiSet("Clock", [0, 3, 5, 10][i]))
+    RowMake(W, 264, "Who moves", "F10 swaps this while you play.", 54), Chips(W, X, 273, WW, 36, ["It plays for me", "I play, it helps"], PlayMode = "Manual" ? 2 : 1, (i) => SetMode(i = 2 ? "Manual" : "Auto"))
+    RowMake(W, 324, "Help when you play", "F8 shows more of a hint.", 54), Chips(W, X, 333, WW, 36, ["Everything", "Only moves", "Small hint", "Wait for F8"], HintMode = 2 ? (Extras & 3 ? 1 : 2) : HintMode = 1 ? 3 : 4, (i) => (UiSet("Hints", [2, 2, 1, 3][i]), UiSet("Extras", [3, 0, 3, 3][i])))
+    RowMake(W, 384, "Mouse speed", "How fast it moves to a piece.", 54), Chips(W, X, 393, WW, 36, ["Instant", "Fast", "Normal", "Slow"], MouseSpeed + 1, (i) => UiSet("MouseSpeed", i - 1))
+    RowMake(W, 444, "Move pieces by", "Pick what works on your site.", 54), Chips(W, X, 453, WW, 36, ["Clicking", "Dragging"], DragMoves ? 2 : 1, (i) => UiSet("Drag", i = 2))
+    RowMake(W, 504, "Learn from losses", "Won't lose the same way twice.", 54), Chips(W, X, 513, WW, 36, ["On", "Off"], LearnOn ? 1 : 2, (i) => UiSet("Learn", i = 1 ? 1 : 0))
+    n := QBtns.Length, RowMake(W, 564, "Auto queue", n ? n " button" (n = 1 ? "" : "s") " saved. F9 adds one." : "Hover the Rematch button, press F9.", 54)
+    Chips(W, X, 573, 314, 36, ["On", "Off"], QueueOn ? 1 : 2, (i) => (i = 1) != !!QueueOn ? QueueToggle() : 0)
+    W.SetFont("s10 Bold c" T.txt), UiBtn(W, X + 322, 573, 162, 36, "CLEAR BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
     waits := [0, 3, 5, 10], ws := 0
     for i, v in waits
         ws := v = StuckMins ? i : ws
-    RowMake(W, 564, "No moves for", "Then the auto queue starts, or tries again.", 54), Chips(W, X, 573, WW, 36, ["Off", "3 min", "5 min", "10 min"], ws, (i) => UiSet("StuckMins", waits[i]))
-    W.SetFont("s9 Norm c" T.dim), W.AddText("x25 y632 w830 h20", "Only for games against bots.")
+    RowMake(W, 624, "No moves for", "Then the auto queue starts, or tries again.", 54), Chips(W, X, 633, WW, 36, ["Off", "3 min", "5 min", "10 min"], ws, (i) => UiSet("StuckMins", waits[i]))
+    W.SetFont("s9 Norm c" T.dim), W.AddText("x25 y692 w830 h20", "Only for games against bots.")
     Times_() {
         says[1].Value := Format("{:g} sec", ThinkMin / 1000), says[2].Value := Format("{:g} sec", ThinkMax / 1000)
     }
@@ -3003,7 +3017,8 @@ MiniMake(T) {
     M.SetFont("s12 Bold c4DF0A0", "Consolas"), M.best := M.AddText("x140 y70 w112 h24", "-"), M.SetFont("cFF6B6B"), M.theirs := M.AddText("x254 y70 w112 h24", "-")
     M.bar := M.AddProgress("x16 y98 w348 h8 Range0-1000 cF2F2F2 Background2A2E38", 500)
     M.SetFont("s10 Bold c" T.txt, "Segoe UI"), UiBtn(M, 16, 116, 90, 38, "HINT", (*) => NextHint(), T.btn, T.btnH), M.mode := UiBtn(M, 112, 116, 110, 38, "", (*) => SetMode(PlayMode = "Auto" ? "Manual" : "Auto"), T.btn, T.btnH)
-    M.run := UiBtn(M, 228, 116, 136, 38, "", (*) => ToggleRun(), "1E7A52", "26996A"), M.w := Round(380 * M.z), M.h := Round(168 * M.z)
+    M.run := UiBtn(M, 228, 116, 136, 38, "", (*) => ToggleRun(), "1E7A52", "26996A"), M.w := Round(380 * M.z), M.h := Round((ClockMins ? 196 : 168) * M.z)
+    M.SetFont("s12 Bold c" T.txt), M.clock := M.AddText("x16 y162 w348 h24 Center", ""), M.clock.col := ""
 }
 
 UiSmall(on, auto := false) {
@@ -3091,7 +3106,7 @@ PanelSeen(*) {
         return false
     m := Round(0.21 * Max(Brd.w, Brd.h))
     clear := x >= Brd.x + Brd.w + m || x + w <= Brd.x - m || y >= Brd.y + Brd.h + m || y + h <= Brd.y - m
-    how := StreamOn && clear ? 0 : 0x11
+    how := StreamOn && (clear || !(Gm.running || Gm.loop || Gm.mark)) ? 0 : 0x11      ; no game: nothing gets read, so it can stay
     if (was = hwnd " " how)
         return false
     was := hwnd " " how
@@ -3257,6 +3272,9 @@ Talk(what, piece := "") {
 GameEnded(res) {
     how := GameStyle(), Gm.result := res, Talk(res)
     IniWrite Number(IniRead(Ini, "Styles", how " " res, 0)) + 1, Ini, "Styles", how " " res
+    try OpeningFill(), OpeningAdd(Gm, res), PageAgain("openings")
+    catch as e
+        Note("Openings: " e.Message " line " e.Line)
     try {
         if (res = "Wins" && BigWin) {
             run := Number(IniRead(Ini, "Stats", "Streak", 0)), n := (Gm.moves.Length + (Gm.first = "w")) // 2
@@ -3849,6 +3867,254 @@ WinScreen(line) {
     }
 }
 
+
+; ---------------------------------------------------------------- the chess clock
+; Its own clock, only for the moves it plays by itself. At 0:00 it keeps playing, as fast as it can.
+ClockNew(left := "") {
+    Ck.on := ClockMins > 0, Ck.left := left != "" ? Number(left) : ClockMins * 60000, Ck.at := 0, Ck.gave := 0
+    ClockShow()
+}
+ClockGo() {
+    if (PlayMode = "Manual")
+        return ClockStop()
+    if (Ck.on && !Ck.at)
+        Ck.at := A_TickCount, Ck.gave := 0, SetTimer(ClockShow, 200), ClockShow()
+}
+ClockStop(moved := false) {
+    if Ck.at {
+        used := A_TickCount - Ck.at, Ck.left := Max(0, Ck.left - used), Ck.at := 0
+        if (moved && Ck.gave)                                   ; how long the mouse and the board take
+            Ck.lag := Min(3000, Ck.lag * 0.7 + Max(0, used - Ck.gave) * 0.3)
+    }
+    SetTimer(ClockShow, 0), ClockShow()
+}
+ClockNow() => Max(0, Ck.left - (Ck.at ? A_TickCount - Ck.at : 0))
+; The think time you picked, or less when the clock says so.
+ClockThink(ms) {
+    if (!Ck.on || !Ck.at)
+        return ms
+    return Ck.gave := Round(Min(ms, Max(50, ClockNow() / Max(25, 45 - Gm.moves.Length // 2) - Ck.lag)))
+}
+ClockShow() {
+    if !IsObject(Ui)
+        return
+    s := Ceil(ClockNow() / 1000), txt := Ck.on && PlayMode != "Manual" ? "CLOCK  " s // 60 ":" Format("{:02}", Mod(s, 60)) : ""
+    col := s <= 30 ? "FF6B6B" : Ck.at ? "4DF0A0" : Ui.T.txt
+    for c in [Ui.clock, Ui.mini.clock]
+        if (c.Value != txt || c.col != col)
+            c.col := col, c.SetFont("c" col), c.Value := txt
+}
+
+; ---------------------------------------------------------------- openings
+; Kept in "Chess Games.ini": won|lost|drew as white, then the same as black.
+OpeningBook() {
+    static book := ""
+    if IsObject(book)
+        return book
+    book := Map(), book.CaseSense := "On"
+    for line in StrSplit("
+    (
+King's Pawn|e2e4
+Queen's Pawn|d2d4
+English Opening|c2c4
+Reti Opening|g1f3
+Bird's Opening|f2f4
+Larsen's Opening|b2b3
+Polish Opening|b2b4
+King's Fianchetto|g2g3
+Grob's Attack|g2g4
+Van Geet Opening|b1c3
+Van 't Kruijs Opening|e2e3
+Mieses Opening|d2d3
+Saragossa Opening|c2c3
+Anderssen's Opening|a2a3
+Ware Opening|a2a4
+Barnes Opening|f2f3
+Clemenz Opening|h2h3
+Kadas Opening|h2h4
+Sodium Attack|b1a3
+Amar Opening|g1h3
+King's Pawn Game|e2e4 e7e5
+Sicilian Defense|e2e4 c7c5
+Sicilian Najdorf|e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6
+Sicilian Dragon|e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6
+Sicilian Alapin|e2e4 c7c5 c2c3
+Closed Sicilian|e2e4 c7c5 b1c3
+Smith-Morra Gambit|e2e4 c7c5 d2d4 c5d4 c2c3
+French Defense|e2e4 e7e6
+French Winawer|e2e4 e7e6 d2d4 d7d5 b1c3 f8b4
+French Advance|e2e4 e7e6 d2d4 d7d5 e4e5
+French Exchange|e2e4 e7e6 d2d4 d7d5 e4d5
+Caro-Kann Defense|e2e4 c7c6
+Caro-Kann Advance|e2e4 c7c6 d2d4 d7d5 e4e5
+Caro-Kann Exchange|e2e4 c7c6 d2d4 d7d5 e4d5
+Scandinavian Defense|e2e4 d7d5
+Pirc Defense|e2e4 d7d6
+Modern Defense|e2e4 g7g6
+Alekhine's Defense|e2e4 g8f6
+Nimzowitsch Defense|e2e4 b8c6
+Owen's Defense|e2e4 b7b6
+St. George Defense|e2e4 a7a6
+King's Gambit|e2e4 e7e5 f2f4
+Vienna Game|e2e4 e7e5 b1c3
+Vienna Gambit|e2e4 e7e5 b1c3 g8f6 f2f4
+Bishop's Opening|e2e4 e7e5 f1c4
+Center Game|e2e4 e7e5 d2d4
+Danish Gambit|e2e4 e7e5 d2d4 e5d4 c2c3
+Wayward Queen Attack|e2e4 e7e5 d1h5
+King's Knight Opening|e2e4 e7e5 g1f3
+Petrov's Defense|e2e4 e7e5 g1f3 g8f6
+Philidor Defense|e2e4 e7e5 g1f3 d7d6
+Damiano Defense|e2e4 e7e5 g1f3 f7f6
+Latvian Gambit|e2e4 e7e5 g1f3 f7f5
+Elephant Gambit|e2e4 e7e5 g1f3 d7d5
+Scotch Game|e2e4 e7e5 g1f3 b8c6 d2d4
+Scotch Gambit|e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f1c4
+Ponziani Opening|e2e4 e7e5 g1f3 b8c6 c2c3
+Three Knights Game|e2e4 e7e5 g1f3 b8c6 b1c3
+Four Knights Game|e2e4 e7e5 g1f3 b8c6 b1c3 g8f6
+Italian Game|e2e4 e7e5 g1f3 b8c6 f1c4
+Giuoco Piano|e2e4 e7e5 g1f3 b8c6 f1c4 f8c5
+Evans Gambit|e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4
+Two Knights Defense|e2e4 e7e5 g1f3 b8c6 f1c4 g8f6
+Fried Liver Attack|e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5 g5f7
+Ruy Lopez|e2e4 e7e5 g1f3 b8c6 f1b5
+Ruy Lopez Berlin|e2e4 e7e5 g1f3 b8c6 f1b5 g8f6
+Ruy Lopez Exchange|e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5c6
+Closed Queen's Pawn|d2d4 d7d5
+Queen's Gambit|d2d4 d7d5 c2c4
+Queen's Gambit Accepted|d2d4 d7d5 c2c4 d5c4
+Queen's Gambit Declined|d2d4 d7d5 c2c4 e7e6
+Slav Defense|d2d4 d7d5 c2c4 c7c6
+Semi-Slav Defense|d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 e7e6
+Albin Countergambit|d2d4 d7d5 c2c4 e7e5
+Chigorin Defense|d2d4 d7d5 c2c4 b8c6
+London System|d2d4 d7d5 c1f4
+London System|d2d4 g8f6 c1f4
+London System|d2d4 d7d5 g1f3 g8f6 c1f4
+London System|d2d4 g8f6 g1f3 e7e6 c1f4
+London System|d2d4 g8f6 g1f3 g7g6 c1f4
+Colle System|d2d4 d7d5 g1f3 g8f6 e2e3
+Blackmar-Diemer Gambit|d2d4 d7d5 e2e4
+Veresov Attack|d2d4 d7d5 b1c3 g8f6 c1g5
+Jobava London|d2d4 d7d5 b1c3 g8f6 c1f4
+Indian Defense|d2d4 g8f6
+Trompowsky Attack|d2d4 g8f6 c1g5
+King's Indian Defense|d2d4 g8f6 c2c4 g7g6
+Grunfeld Defense|d2d4 g8f6 c2c4 g7g6 b1c3 d7d5
+Nimzo-Indian Defense|d2d4 g8f6 c2c4 e7e6 b1c3 f8b4
+Queen's Indian Defense|d2d4 g8f6 c2c4 e7e6 g1f3 b7b6
+Bogo-Indian Defense|d2d4 g8f6 c2c4 e7e6 g1f3 f8b4
+Catalan Opening|d2d4 g8f6 c2c4 e7e6 g2g3
+Benoni Defense|d2d4 g8f6 c2c4 c7c5
+Benko Gambit|d2d4 g8f6 c2c4 c7c5 d4d5 b7b5
+Budapest Gambit|d2d4 g8f6 c2c4 e7e5
+Old Benoni|d2d4 c7c5
+Dutch Defense|d2d4 f7f5
+Englund Gambit|d2d4 e7e5
+Symmetrical English|c2c4 c7c5
+King's English|c2c4 e7e5
+From's Gambit|f2f4 e7e5
+King's Indian Attack|g1f3 d7d5 g2g3
+    )", "`n", " `t`r") {
+        p := StrSplit(line, "|"), b := StartBoard(), n := 0
+        for m in StrSplit(p[2], " ")
+            b := ApplyMove(b, m), n++
+        book[Together(b, "") Mod(n, 2)] := p[1]
+    }
+    return book
+}
+
+; The last known position in the first 12 moves gives the name, so another order of moves is fine too.
+OpeningOf(g) {
+    if (g.fen != "" || g.first != "w" || !(Together(g.start, "") == Together(StartBoard(), "")))
+        return ""
+    book := OpeningBook(), b := g.start, name := ""
+    for i, m in g.moves {
+        if (i > 24)
+            break
+        b := ApplyMove(b, m), k := Together(b, "") Mod(i, 2)
+        if book.Has(k)
+            name := book[k]
+    }
+    return name = "" ? "Something else" : name
+}
+
+OpeningAdd(g, res) {
+    at := (g.my = "w" ? 0 : 3) + (res = "Wins" ? 1 : res = "Losses" ? 2 : 3), name := OpeningOf(g)
+    if (name = "")
+        return
+    n := StrSplit(IniRead(GamesIni, "Openings", name, "0|0|0|0|0|0"), "|"), n[at] := Number(n[at]) + 1
+    IniWrite Together(n, "|"), GamesIni, "Openings", name
+}
+; The first time: the finished games that are still kept count too.
+OpeningFill() {
+    if (IniRead(GamesIni, "Games", "Opened", "") != "")
+        return
+    IniWrite 1, GamesIni, "Games", "Opened"
+    Loop 20 {
+        g := LoadGame(GamesIni, "Game" A_Index, A_Index)
+        if (IsObject(g) && g.res != "")
+            OpeningAdd(g, g.res)
+    }
+}
+
+; [{name, w, l, d, n}], the most played first. side: 1 = all, 2 = as white, 3 = as black
+OpeningList(side) {
+    out := []
+    for line in StrSplit(IniRead(GamesIni, "Openings", , ""), "`n", "`r") {
+        at := InStr(line, "=", , -1), n := StrSplit(SubStr(line, at + 1), "|")
+        if (!at || n.Length != 6)
+            continue
+        x := {name: SubStr(line, 1, at - 1), w: 0, l: 0, d: 0}
+        if (side != 3)
+            x.w += n[1], x.l += n[2], x.d += n[3]
+        if (side != 2)
+            x.w += n[4], x.l += n[5], x.d += n[6]
+        x.n := x.w + x.l + x.d, i := out.Length + 1
+        while (i > 1 && (out[i - 1].n < x.n || out[i - 1].n = x.n && out[i - 1].w < x.w))
+            i--
+        if x.n
+            out.InsertAt(i, x)
+    }
+    return out
+}
+
+OpeningsPage(side := 1, page := 1, *) {
+    try OpeningFill()
+    list := OpeningList(side), pages := Max(1, Ceil(list.Length / 9)), page := Max(1, Min(pages, page)), best := "", worst := ""
+    W := PageStart("openings", 880, 720), T := Ui.T, PageHead(W, "Openings", "Which openings you win and lose with. Counts games that ended in checkmate or stalemate.")
+    for x in list {
+        if (x.w && (!IsObject(best) || x.w > best.w || x.w = best.w && x.l < best.l))
+            best := x
+        if (x.l && (!IsObject(worst) || x.l > worst.l || x.l = worst.l && x.w < worst.w))
+            worst := x
+    }
+    for i, c in [["WINS THE MOST", best, "4DF0A0", "w", " won"], ["LOSES THE MOST", worst, "FF6B6B", "l", " lost"]] {
+        x := 24 + (i - 1) * 420, o := c[2]
+        W.AddText(Format("x{} y84 w412 h74 Background{}", x, T.card))
+        W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText(Format("x{} y92 w380 h16 BackgroundTrans", x + 18), c[1])
+        W.SetFont("s14 Bold c" (IsObject(o) ? c[3] : T.dim)), W.AddText(Format("x{} y108 w380 h26 BackgroundTrans", x + 18), IsObject(o) ? o.name : "Nothing yet")
+        W.SetFont("s9 Norm c" T.dim), W.AddText(Format("x{} y134 w380 h18 BackgroundTrans", x + 18), IsObject(o) ? o.%c[4]% c[5] " out of " o.n : "")
+    }
+    Chips(W, 24, 170, 832, 34, ["All games", "As white", "As black"], side, (i) => SetTimer(OpeningsPage.Bind(i, 1), -10))
+    if !list.Length
+        W.SetFont("s12 Norm c" T.txt, "Segoe UI"), W.AddText("x24 y230 w832 h60", "Nothing here yet. Finish a game from the first move and it shows up.")
+    Loop Min(9, list.Length - (page - 1) * 9) {
+        o := list[(page - 1) * 9 + A_Index], y := 216 + (A_Index - 1) * 48
+        W.AddText(Format("x24 y{} w832 h42 Background{}", y, T.card))
+        W.SetFont("s11 Bold c" T.txt, "Segoe UI"), W.AddText(Format("x42 y{} w280 h24 BackgroundTrans", y + 10), o.name)
+        W.SetFont("s10 Norm c" T.dim), W.AddText(Format("x326 y{} w230 h22 BackgroundTrans", y + 11), o.w " won, " o.l " lost" (o.d ? ", " o.d " drew" : ""))
+        W.AddProgress(Format("x566 y{} w210 h10 Range0-1000 c4DF0A0 Background{}", y + 16, T.line), Round(1000 * o.w / o.n))
+        W.SetFont("s11 Bold c" T.txt), W.AddText(Format("x784 y{} w60 h24 Right BackgroundTrans", y + 10), Round(100 * o.w / o.n) "%")
+    }
+    if (pages > 1) {
+        W.SetFont("s10 Bold c" T.txt, "Segoe UI")
+        UiBtn(W, 584, 664, 80, 38, Chr(0x25C0), (*) => OpeningsPage(side, page - 1), T.btn, T.btnH), UiBtn(W, 776, 664, 80, 38, Chr(0x25B6), (*) => OpeningsPage(side, page + 1), T.btn, T.btnH)
+        W.AddText("x670 y664 w100 h38 Center +0x200", page " / " pages)
+    }
+    PageShow(W)
+}
 
 ; ---------------------------------------------------------------- best moments
 ; The 20 coolest wins, each with its best move. They have a file of their own, so they stay when the game itself makes room for a new one.
@@ -5383,7 +5649,7 @@ ResumeSave() {
         for x in Gm.log
             if !(A_Index = Gm.log.Length && x[1] = key)         ; the move it was still thinking about
                 log .= (log = "" ? "" : ";") x[1] "|" x[2] "|" x[3]
-        for k, v in Map("Start", Together(Gm.start, ""), "First", Gm.first, "My", Gm.my, "Flip", Gm.flip, "Fen", Gm.fen, "Moves", Together(Gm.moves), "Log", log, "Shape", Gm.shape, "Played", Gm.played, "Games", Gm.games, "Roll", Gm.roll)
+        for k, v in Map("Start", Together(Gm.start, ""), "First", Gm.first, "My", Gm.my, "Flip", Gm.flip, "Fen", Gm.fen, "Moves", Together(Gm.moves), "Log", log, "Shape", Gm.shape, "Played", Gm.played, "Games", Gm.games, "Roll", Gm.roll, "Clock", Ck.on ? Round(ClockNow()) : "")
             IniWrite v, Ini, "Resume", k
     }
     IniWrite !Ui.shown, Ini, "Resume", "Hidden"
@@ -5398,7 +5664,7 @@ ResumeRun() {
     at := Get("At")
     if (at = "")
         return
-    was := {start: Get("Start"), first: Get("First"), my: Get("My"), flip: Get("Flip") = "1", fen: Get("Fen"), moves: Get("Moves"), log: Get("Log"), shape: Get("Shape") = "1", played: Get("Played") = "1", games: Get("Games"), roll: Get("Roll")}
+    was := {start: Get("Start"), first: Get("First"), my: Get("My"), flip: Get("Flip") = "1", fen: Get("Fen"), moves: Get("Moves"), log: Get("Log"), shape: Get("Shape") = "1", played: Get("Played") = "1", games: Get("Games"), roll: Get("Roll"), clock: Get("Clock")}
     running := Get("Running"), hidden := Get("Hidden") = "1"
     try IniDelete Ini, "Resume"
     if (DateDiff(A_NowUTC, at, "Seconds") > 90)                 ; an old one: that game is long over
@@ -5417,7 +5683,7 @@ ResumeRun() {
 ResumeGame() {
     was := Gm.resume, Gm.resume := ""
     Gm.start := StrSplit(was.start), Gm.first := was.first, Gm.my := was.my, Gm.flip := was.flip, Gm.fen := was.fen
-    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape, Gm.roll := was.roll
+    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape, Gm.roll := was.roll, Gm.clock := was.clock
     for m in StrSplit(was.moves, " ")
         if (m != "")
             Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m)
@@ -5445,7 +5711,7 @@ Sha256(file) {
 ; ---------------------------------------------------------------- settings window
 
 UiSet(key, val) {
-    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize, StuckMins
+    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize, StuckMins, ClockMins
     switch key {
         case "BoardLook", "PieceLook":
             key = "BoardLook" ? (BoardLook := val) : (PieceLook := val), UiBoard()
@@ -5465,6 +5731,12 @@ UiSet(key, val) {
         case "Fun": Fun := val
         case "BigWin": BigWin := val
         case "StuckMins": StuckMins := val
+        case "Clock":
+            ClockMins := val, Ui.mini.h := Round((val ? 196 : 168) * Ui.mini.z)
+            if !Gm.loop
+                ClockNew()
+            else if !val                                        ; on, or another time: from the next game
+                ClockStop(), Ck.on := false, ClockShow()
         case "Stream":
             StreamOn := val, PanelSeen()
             if (Gm.tip != "")

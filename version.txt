@@ -1,3 +1,3 @@
-4.2.3
-1a05928c5127ff9e31161ea5fcf5a22268bbf72c4664d78099685b6d01c75bfa
-You now have to log in to play. Press SIGN UP if you're new. Everyone who logs in can see your name, stats, profile and finished games.
+4.3.1
+661f5ff1dbf9bff9a1ca5c09f9ab6a5c296e54aa7ad11129c20e842c7e669f23
+New: a chess clock (Gameplay page) and an Openings page that shows what you win and lose with. The window also shows on screen share when no game is running.
