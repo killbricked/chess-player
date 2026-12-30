@@ -1,3 +1,3 @@
-3.5.1
-e0e4d597f6c203ecd2c0df26d75ce133cd82a69016cb553ad382814deded0c88
-Pick what kind of Aggressive, Troll, Armies or Special you want. New Queen army and Bishop army, and popups show on screen share.
+3.5.2
+f60016b9db13edd510155aaf11138049964666bbe69b02ca54981bcad3bfb7ab
+Every play style now sticks to the think time you set. Speedrun doesn't take longer than the others any more.

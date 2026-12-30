@@ -23,7 +23,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "3.5.1"
+ChessVer := "3.5.2"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -1262,7 +1262,17 @@ Diffs(a, b) {
 
 ; ---------------------------------------------------------------- play styles
 ; Stockfish scores every move, then the style picks one it likes that doesn't give the game away.
+; ms is for the whole move. What a style works out after the engine took a bit of time lately too, so the engine gets that much less.
 StyleMove(ms, only, legal) {
+    static extra := 0
+    t := A_TickCount, give := Max(Round(ms * 0.6), ms - extra), m := StyleThink(give, only, legal), extra := Max(0, A_TickCount - t - give, Round(extra * 0.9))
+    while (Gm.running && A_TickCount - t < ms - 30)             ; done early: a mate is found in no time
+        Sleep 20
+    return m
+}
+
+StyleThink(ms, only, legal) {
+    static ahead := 0
     how := GameStyle()
     static armies := Map("Rook army", "r", "Knight army", "n", "Queen army", "q", "Bishop army", "b")
     if armies.Has(how)
@@ -1279,7 +1289,10 @@ StyleMove(ms, only, legal) {
     }
     if (how = "Normal")
         return Eng.Best(ms, "", only)
-    mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 400), only, how = "Speedrun" ? 8 : 80)       ; fewer moves, but further ahead
+    mine := Gm.my, foe := mine = "w" ? "b" : "w", twice := how = "Speedrun" && ahead && Gm.moves.Length = ahead + 2      ; Speedrun, winning since last move: part of the time is for finding the mate
+    lines := Eng.Lines(Max(Round(ms * (twice ? 0.4 : 1)), 250), only, how = "Speedrun" ? 8 : 80)       ; fewer moves, but further ahead
+    if (twice && lines.Length && lines[1].val < 350)            ; not winning any more: the rest of the time goes here
+        twice := false, lines := Eng.Lines(Round(ms * 0.6), only, 8)
     if !lines.Length
         return Eng.Best(ms, "", only)
     top := lines[1]
@@ -1288,7 +1301,8 @@ StyleMove(ms, only, legal) {
         if (x.val > top.val)
             top := x
     }
-    pick := how = "Pacifist" ? CalmMove(lines) : how = "Speedrun" ? RushMove(lines, foe, ms, only) : top
+    pick := how = "Pacifist" ? CalmMove(lines) : how = "Speedrun" ? RushMove(lines, foe, twice ? Round(ms * 0.6) : 0, only) : top
+    ahead := how = "Speedrun" && top.val >= 350 ? Gm.moves.Length : 0
     if (top.val < 90000 && how != "Pacifist" && how != "Speedrun") {                                      ; a forced mate is always taken
         most := -99999, seen := Been(&idle)
         for x in lines {
@@ -1340,7 +1354,7 @@ StyleMove(ms, only, legal) {
 ; The armies: win first, then turn every pawn into one of those, and only then checkmate.
 ArmyMove(ms, only, want) {
     static worth := Map("p", 3, "n", 3, "b", 3, "r", 5, "q", 9, "k", 0)
-    mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 500), only)
+    mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 250), only)
     if !lines.Length
         return Eng.Best(ms, "", only)
     top := lines[1], pick := top, pawns := 0
@@ -3119,8 +3133,8 @@ RushMove(lines, foe, ms, only) {
     top := lines[1], pick := top, most := -99999, seen := Been(&idle), looked := 0, queens := InStr(Letters(Gm.board), Gm.my = "w" ? "Q" : "q", true)
     if (top.val > 90000)
         return top                                              ; the shortest mate there is
-    if (top.val >= 350) {                                       ; winning: look further, only for the mate
-        r := Eng.Rate(Min(ms * 2, 2000), only)
+    if (top.val >= 350 && ms) {                                 ; winning: look further, only for the mate
+        r := Eng.Rate(ms, only)
         if (r.val > 90000)
             return {m: r.m, val: r.val, score: 100000 - r.val, mate: true, depth: top.depth, pv: [r.m]}
         for x in lines
