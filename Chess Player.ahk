@@ -23,7 +23,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "3.6"
+ChessVer := "3.7"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -75,10 +75,14 @@ Eng := ""
 Ui := ""
 OnExit(ChessExit)
 try ProfileStart()
+BoardAt := "https://script.google.com/macros/s/AKfycbwNJqc6yJz0B8BWfV-rHVwY4YUB3cmKEHdVaeNDZfYXv3AO7hE5GsNcF_hggCMleNaU/exec"      ; the live leaderboard
+Net := {key: IniRead(Ini, "Online", "Key", ""), state: IniRead(Ini, "Online", "State", ""), list: [], wait: [], queue: [], asked: Map(), open: true, owner: IniRead(Ini, "Online", "Owner", "0") = "1", req: "", win: "", bad: "", codes: false, heard: 0, looked: 0, pushed: 0, playing: false}
 UiInit()
 SetTimer QueueWatch, 1000
 SetTimer ResumeRun, -200
 SetTimer UpdateCheck, -2500
+SetTimer () => Net.key != "" && Net.state != "" ? NetPush() : 0, -6000
+SetTimer NetTick, 5000
 SetTimer () => SetTimer(UpdateCheck, 90000), -5000
 
 F11:: MarkCorner()
@@ -2855,7 +2859,7 @@ GameEnded(res) {
         g := {start: Gm.start, first: Gm.first, my: Gm.my, fen: Gm.fen, moves: Gm.moves, res: res}, got := AwardCheck(g, false), more := Progress(g, how), only := !more.got.Length
         for x in more.got
             got.Push(x)
-        n := got.Length, XpAdd(more.gain + 50 * (n - more.got.Length), got), only := only && got.Length = n, CountShow()
+        n := got.Length, XpAdd(more.gain + 50 * (n - more.got.Length), got), only := only && got.Length = n, CountShow(), NetPush()
         if got.Length
             AwardShow(got, only ? "" : "+" Gm.gain " XP")
     } catch as e
@@ -3824,29 +3828,74 @@ ProfileOpen(say := "", *) {
         W.SetFont("s10 Bold c" (ok ? T.dim : T.txt), "Segoe UI"), W.AddText(Format("x418 y{} w230 h18", y), c.txt)
         W.SetFont("s9 Norm c" T.dim), W.AddText(Format("x418 y{} w230 h17", y + 17), ok ? "Done, +" c.xp " XP" : (c.need > 1 ? c.n " of " c.need "  " Chr(0xB7) "  " : "") c.xp " XP")
     }
-    Head(388, 170, "YOU AND YOUR FRIENDS")
+    live := BoardAt != "" && Net.state = "member" && !Net.codes
+    Head(388, 170, live ? "LIVE LEADERBOARD" : "YOU AND YOUR FRIENDS")
     W.SetFont("s8 Norm c" T.dim)
-    for p in [[388, 150, "NAME"], [544, 44, "LEVEL"], [596, 40, "WINS"], [640, 46, "WIN %"], [688, 46, "ROOKS"]]
+    for p in [[388, 120, "NAME"], [514, 40, "LEVEL"], [560, 38, "WINS"], [602, 44, "WIN %"], [650, 42, "ROOKS"], [696, 40, live ? "SEEN" : ""]]
         W.AddText(Format("x{} y190 w{}", p[1], p[2]), p[3])
-    W.SetFont("s10 Norm c" T.txt), all := Ranking()
-    lv := W.AddListView("x386 y208 w350 h150 -Hdr -Multi -E0x200 +0x4 +LV0x10000 Background" T.card, ["n", "l", "w", "p", "r", "id"])
-    for i, s in all
-        lv.Add(, i ".  " s.name (s.HasProp("me") ? " (you)" : ""), LevelOf(s.xp), s.w, WinRate(s), s.rooks ? s.rooks : "-", s.HasProp("me") ? "" : s.id)
-    for i, wide in [156, 50, 44, 48, 34, 0]
-        lv.ModifyCol(i, wide)
-    Btn(388, 366, 110, "COPY MY CODE", (*) => (A_Clipboard := CodeMake(MyStats()), Done_("Copied. Send it to a friend: they copy it and press ADD FRIEND.")))
-    Btn(506, 366, 110, "ADD FRIEND", (*) => ProfileOpen(FriendAdd(A_Clipboard)), "1E7A52", "FFFFFF")
-    Btn(624, 366, 112, "REMOVE", (*) => Gone_())
-    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), line := W.AddText("x388 y406 w348 h40", say != "" ? say : all.Length > 1 ? "To update someone, copy their newest code and press ADD FRIEND." : "Got a code from a friend? Copy it, then press ADD FRIEND.")
-    Done_(txt) => line.Value := txt
-    Gone_() {
-        r := lv.GetNext(), id := r ? lv.GetText(r, 6) : ""
-        if (id = "")
-            return Done_("Click a friend in the list first.")
-        name := RegExReplace(lv.GetText(r, 1), "^\d+\.\s+")
-        IniDelete(Ini, "Friends", id), ProfileOpen(name " is off your list.")
+    W.SetFont("s10 Norm c" T.txt)
+    lv := W.AddListView("x386 y208 w350 h150 -Hdr -Multi -E0x200 +0x4 +LV0x10000 Background" T.card, ["n", "l", "w", "p", "r", "s", "id"])
+    Fill_() {
+        r := lv.GetNext(), keep := r ? lv.GetText(r, 7) : "", all := []
+        if live {
+            for s in Net.list {
+                at_ := 1
+                while (at_ <= all.Length && all[at_].xp >= s.xp)
+                    at_++
+                all.InsertAt(at_, s)
+            }
+        } else
+            all := Ranking()
+        lv.Opt("-Redraw"), lv.Delete()
+        for i, s in all {
+            mine := s.HasProp("me") && s.me
+            lv.Add(keep != "" && s.id = keep && !mine ? "Select" : "", i ".  " (live && s.playing ? Chr(0x25CF) " " : "") s.name (mine ? " (you)" : ""), LevelOf(s.xp), s.w, WinRate(s), s.rooks ? s.rooks : "-", live ? Ago(s.ago) : "", mine ? "" : s.id)
+        }
+        for i, wide in live ? [124, 46, 42, 48, 44, 44, 0] : [124, 46, 42, 48, 44, 0, 0]
+            lv.ModifyCol(i, wide)
+        lv.Opt("+Redraw")
+        if live
+            line.Value := Net.bad = "offline" ? "Can't reach the leaderboard right now. It keeps trying." : !Net.heard ? "Getting the leaderboard..." : Chr(0x25CF) " = playing right now. It updates by itself." (Net.owner && !Net.open ? " New people can't ask to join." : "")
     }
-    W.OnEvent("Escape", (*) => W.Destroy()), W.Show("w758 h460" at), e.Focus(), SendMessage(0xB1, -1, 0, e), DllCall("SetFocus", "ptr", lv.Hwnd)
+    if live {
+        Btn(388, 366, 110, "REFRESH", (*) => (Done_("Looking..."), NetSend("look")))
+        if Net.owner
+            Btn(506, 366, 110, "KICK", (*) => Kick_()), Btn(624, 366, 112, Net.open ? "JOINS: ON" : "JOINS: OFF", (c, *) => (Net.open := !Net.open, c.Value := Net.open ? "JOINS: ON" : "JOINS: OFF", NetSend("open", Net.open ? 1 : 0)))
+        else
+            Btn(506, 366, 230, "LEAVE", (*) => MsgBox("Leave the live leaderboard? Your row there gets deleted.", "Chess Player", "YesNo 0x40000 Owner" W.Hwnd) = "Yes" ? NetSend("leave") : 0)
+        Btn(388, 408, 348, "FRIEND CODES", (*) => (Net.codes := true, ProfileOpen()))
+    } else {
+        Btn(388, 366, 110, "COPY MY CODE", (*) => (A_Clipboard := CodeMake(MyStats()), Done_("Copied. Send it to a friend: they copy it and press ADD FRIEND.")))
+        Btn(506, 366, 110, "ADD FRIEND", (*) => ProfileOpen(FriendAdd(A_Clipboard)), "1E7A52", "FFFFFF")
+        Btn(624, 366, 112, "REMOVE", (*) => Gone_())
+        if (BoardAt != "" && Net.state = "member")
+            Btn(388, 408, 348, "LIVE LEADERBOARD", (*) => (Net.codes := false, ProfileOpen()), "1E7A52", "FFFFFF")
+        else if (BoardAt != "")
+            Btn(388, 408, 348, Net.state = "waiting" ? "WAITING FOR A YES" : "JOIN THE LIVE LEADERBOARD", (*) => Done_(NetJoin(CleanName(e.Value))), Net.state = "waiting" ? "" : "1E7A52", Net.state = "waiting" ? "" : "FFFFFF")
+    }
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI")
+    line := W.AddText("x388 y448 w348 h34", BoardAt = "" || Net.state != "" ? "To update a friend, copy their newest code and press ADD FRIEND." : "JOIN sends the name you typed and your chess stats to the leaderboard. The owner has to say yes.")
+    Done_(txt) => line.Value := txt
+    W.fill := (*) => Fill_(), W.say := (this_, txt) => Done_(txt), Fill_()
+    if (say != "")
+        Done_(say)
+    if (live && A_TickCount - Net.looked > 5000)
+        NetSend("look")
+    Pick_() {
+        r := lv.GetNext(), id := r ? lv.GetText(r, 7) : ""
+        if (id = "")
+            Done_("Click a friend in the list first.")
+        return id = "" ? "" : [id, RegExReplace(lv.GetText(r, 1), "^\d+\.\s+(\x{25CF} )?")]
+    }
+    Gone_() {
+        if (x := Pick_())
+            IniDelete(Ini, "Friends", x[1]), ProfileOpen(x[2] " is off your list.")
+    }
+    Kick_() {
+        if ((x := Pick_()) && MsgBox("Kick " x[2] " off the leaderboard?", "Chess Player", "YesNo 0x40000 Owner" W.Hwnd) = "Yes")
+            NetSend("kick", x[1], (said) => NetSay(said = "ok" ? x[2] " is off the leaderboard." : NetWhy(said)))
+    }
+    W.OnEvent("Escape", (*) => W.Destroy()), W.Show("w758 h494" at), e.Focus(), SendMessage(0xB1, -1, 0, e), DllCall("SetFocus", "ptr", lv.Hwnd)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", W.Hwnd, "uint", 20, "int*", 1, "uint", 4)
 }
 
@@ -3902,6 +3951,165 @@ CardSave() {
         return "Couldn't make the picture (" bad ")."
     return ClipFile(file) ? "Card copied. Press Ctrl+V in Discord to send it." : "Card saved in the Chess Cards folder."
 }
+
+; ---------------------------------------------------------------- the live leaderboard
+; Only for people who pressed JOIN, and only once the owner said yes. What's sent: the name they typed and their stats.
+; The key says who I am over there. It's made here, stays in the ini file, and is never shown to anybody.
+NetStats() {
+    s := MyStats()
+    return s.xp "|" s.w "|" s.l "|" s.d "|" s.run "|" s.fast "|" s.rooks "|" s.got "|" (Gm.running ? 1 : 0) "|" s.name
+}
+
+NetPush() {
+    if (Net.state = "member" || Net.state = "waiting")
+        Net.pushed := A_TickCount, Net.playing := Gm.running, NetSend("push", NetStats())
+}
+
+; One at a time, without holding up the game. The newest of each kind is enough.
+NetSend(op, arg := "", done := "") {
+    if (BoardAt = "" || Net.key = "")
+        return
+    if Net.req {
+        for i, x in Net.queue
+            if (x[1] = op && (op = "push" || op = "look"))
+                return x[2] := arg
+        if (Net.queue.Length < 20)
+            Net.queue.Push([op, arg, done])
+        return
+    }
+    since := A_TickCount, Net.looked := A_TickCount
+    try {
+        r := Net.req := ComObject("WinHttp.WinHttpRequest.5.1"), r.Open("POST", BoardAt, true)
+        r.SetRequestHeader("Content-Type", "text/plain; charset=utf-8"), r.Send(op "`n" Net.key "`n" arg)
+    } catch
+        return Done_("")
+    SetTimer Wait_, 150
+    Wait_() {
+        try here := r.WaitForResponse(0)
+        catch
+            here := -2
+        if (!here && A_TickCount - since < 40000)
+            return
+        SetTimer Wait_, 0
+        txt := ""
+        try txt := here && here != -2 && r.Status = 200 ? r.ResponseText : ""
+        if !here
+            try r.Abort()
+        Done_(txt)
+    }
+    Done_(txt) {
+        Net.req := "", said := NetHeard(txt)
+        if done
+            try done(said)
+        if Net.queue.Length
+            x := Net.queue.RemoveAt(1), NetSend(x[1], x[2], x[3])
+    }
+}
+
+; Takes in an answer. Gives back "ok", or what went wrong: "offline", "closed", "full", "bad".
+NetHeard(txt) {
+    l := StrSplit(Trim(txt, "`r`n "), "`n", "`r"), h := l.Length ? StrSplit(l[1], "|") : [""]
+    if (h[1] != "ok" || h.Length != 4 || !(h[2] ~= "^(member|waiting|none|no)$")) {
+        Net.bad := h[1] ~= "^(closed|full|bad)$" ? h[1] : "offline", NetShow()
+        return Net.bad
+    }
+    was := Net.state, boss := Net.owner, Net.bad := "", Net.state := h[2] = "none" ? "" : h[2], Net.open := h[3] = "1", Net.owner := h[4] = "1", Net.list := [], Net.wait := [], Net.heard := A_TickCount
+    for x in l {
+        p := StrSplit(x, "|")
+        if (p[1] = "W" && p.Length = 3 && p[2] ~= "^[0-9a-f]{12}$")
+            Net.wait.Push({id: p[2], name: CleanName(p[3])})
+        if (p[1] != "P" || p.Length != 14 || Net.list.Length >= 60 || !(p[2] ~= "^[0-9a-f]{12}$"))
+            continue
+        ok := true
+        Loop 11
+            ok := ok && p[A_Index + 2] ~= "^\d{1,10}$"
+        if ok
+            Net.list.Push({id: p[2], me: p[3] = "1", xp: Number(p[4]), w: Number(p[5]), l: Number(p[6]), d: Number(p[7]), run: Number(p[8]), fast: Number(p[9]), rooks: Number(p[10]), got: Number(p[11]), playing: p[12] = "1", ago: Number(p[13]), name: CleanName(p[14])})
+    }
+    if (Net.owner != boss) {
+        IniWrite(Net.owner, Ini, "Online", "Owner")
+        if ProOpen()                                           ; the owner has other buttons
+            SetTimer(ProfileOpen.Bind(""), -10)
+    }
+    if (Net.state != was) {
+        IniWrite(Net.state, Ini, "Online", "State")
+        if (was = "waiting" && Net.state = "member")
+            AwardShow([["net", "You're on the leaderboard!", "Press STATS AND FRIENDS to see it."]], "LIVE LEADERBOARD")
+        Net.codes := false, ProOpen() && WinActive(ProWin.Hwnd) ? SetTimer(ProfileOpen.Bind(""), -10) : 0
+    }
+    NetShow()
+    if Net.wait.Length
+        SetTimer NetAsk, -200
+    return "ok"
+}
+
+ProOpen() {
+    try return IsObject(ProWin) && WinExist("ahk_id " ProWin.Hwnd)
+    return false
+}
+NetShow() {
+    if ProOpen()
+        try ProWin.fill()
+}
+
+; Every few seconds. Asks for news only when somebody is looking, or when there's something to wait for.
+NetTick() {
+    if (BoardAt = "" || Net.key = "" || Net.state = "" || Net.state = "no" || Net.req)
+        return
+    if (Net.state = "member" && (Gm.running != Net.playing && A_TickCount - Net.pushed > 20000 || Gm.running && A_TickCount - Net.pushed > 300000))
+        return NetPush()
+    gap := A_TickCount - Net.looked
+    if (gap > (ProOpen() && Net.state = "member" ? 60000 : 120000) && (ProOpen() || Net.owner || Net.state = "waiting"))
+        NetSend("look")
+}
+
+NetJoin(name) {
+    if (name = "")
+        return "Type your name at the top first, then press JOIN."
+    if (Net.key = "") {
+        b := Buffer(16)
+        if DllCall("bcrypt\BCryptGenRandom", "ptr", 0, "ptr", b, "uint", 16, "uint", 2)
+            return "Couldn't make your key. Try again."
+        Loop 16
+            Net.key .= Format("{:02x}", NumGet(b, A_Index - 1, "uchar"))
+        IniWrite(Net.key, Ini, "Online", "Key")
+    }
+    NetSend("join", NetStats(), (said) => NetSay(said != "ok" ? NetWhy(said) : Net.state = "waiting" ? "Asked! You're on it as soon as the owner says yes." : Net.state = "no" ? "The owner said no to this one." : "You're on the leaderboard."))
+    return "Asking..."
+}
+NetWhy(said) => said = "closed" ? "The leaderboard isn't taking new people right now." : said = "full" ? "The leaderboard is full right now. Try again later." : said = "bad" ? "The leaderboard didn't accept that." : "Can't reach the leaderboard. Are you online?"
+NetSay(txt) {
+    if ProOpen()
+        try ProWin.say(txt)
+}
+
+; The owner's popup: somebody wants to join. Never takes the keyboard, stays off the board.
+NetAsk() {
+    if (Net.win || Upd.win || !Net.owner)
+        return
+    for x in Net.wait
+        if !Net.asked.Has(x.id) {
+            who := x
+            break
+        }
+    if !IsSet(who)
+        return
+    Net.asked[who.id] := 1, T := Ui.T, W := 340, H := 146
+    g := Net.win := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Join"), g.BackColor := T.card
+    g.AddText(Format("x0 y0 w{} h3 Background{}", W, T.acc))
+    g.SetFont("s12 Bold c" T.txt, "Segoe UI"), g.AddText(Format("x18 y16 w{} h24 +0x80", W - 36), who.name " wants to join")
+    g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y44 w{} h36", W - 36), "They'll see everyone on your live leaderboard. Only say yes if you know who it is.")
+    g.SetFont("s10 Bold cFFFFFF"), yes := g.AddText(Format("x18 y{} w148 h34 Center +0x200 Background1E7A52", H - 50), "Yes")
+    g.SetFont("c" T.txt), no := g.AddText(Format("x174 y{} w148 h34 Center +0x200 Background{}", H - 50, T.btn), "No")
+    Answer(op, *) => (Net.win.Destroy(), Net.win := "", NetSend(op, who.id, (said) => said != "ok" ? Net.asked.Delete(who.id) : 0), SetTimer(NetAsk, -400))
+    yes.OnEvent("Click", Answer.Bind("yes")), no.OnEvent("Click", Answer.Bind("no"))
+    at := UpdateSpot(W, H), DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g), PlayFx("check")
+}
+
+; "now", "5m", "3h", "2d"
+Ago(s) => s < 90 ? "now" : s < 3600 ? s // 60 "m" : s < 86400 ? s // 3600 "h" : s // 86400 "d"
 
 ; ---------------------------------------------------------------- updates
 ; Looks at the start and every minute and a half for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its
