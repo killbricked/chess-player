@@ -1,0 +1,3 @@
+3.0.1
+8af375131eef87ea04c3b85afe6fb730561f062ba30e64e973757f003384b1ce
+Rook army style, auto queue for bot games, and updates by themselves.
