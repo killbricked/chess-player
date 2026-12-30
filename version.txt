@@ -1,3 +1,3 @@
-3.4
-711c7e072950327d579efef4210e078b417b5e61fdf5642b59652fe99ff12135
-Three new play styles (Pacifist, Speedrun, Random), achievements, a win screen, your last 20 games, and saving games as GIFs.
+3.5
+d59f00ab9ff31df203d31bb6447f6bc4a1cf96017bd74350058942fcdc975721
+Rook army protects its rooks and makes more of them, updates arrive faster, and there are fewer, better play styles and settings.

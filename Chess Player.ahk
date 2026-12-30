@@ -22,7 +22,8 @@ ClickGap   := 80      ; ms between the two clicks of a move
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
-ChessVer := "3.4"
+UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
+ChessVer := "3.5"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -35,8 +36,9 @@ DragMoves := Number(IniRead(Ini, "Settings", "Drag", DragMoves))
 UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
 Learned := ""
-PlayStyles := ["Normal", "Aggressive", "Sacrifice", "Checks", "Troll", "Rook army", "Knight army", "King walk", "Pawn storm", "Pacifist", "Speedrun", "Random"]
-PlayStyle := IniRead(Ini, "Settings", "Style", "Normal")
+PlayStyles := ["Normal", "Aggressive", "Speedrun", "Rook army", "Knight army", "Troll", "Pacifist", "Random"]
+OldStyles := Map("Sacrifice", "Aggressive", "Checks", "Aggressive", "Pawn storm", "Aggressive", "King walk", "Troll")      ; what the ones from before 3.5 are part of now
+PlayStyle := StyleNow(IniRead(Ini, "Settings", "Style", "Normal"))
 PlayMode := IniRead(Ini, "Settings", "Mode", "Auto")
 HintWins := [], DangerWins := [], BadgeWin := ""
 StreamOn := Number(IniRead(Ini, "Settings", "Stream", 1))     ; 1 = others can see the coloured squares on a screen share
@@ -60,7 +62,7 @@ Themes := Map(
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
 ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
 Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: ""}
-Upd := {req: "", new: "", win: "", no: ""}
+Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
 Ui := ""
 OnExit(ChessExit)
@@ -68,7 +70,7 @@ UiInit()
 SetTimer QueueWatch, 1000
 SetTimer ResumeRun, -200
 SetTimer UpdateCheck, -2500
-SetTimer () => SetTimer(UpdateCheck, 300000), -5000
+SetTimer () => SetTimer(UpdateCheck, 90000), -5000
 
 F11:: MarkCorner()
 F12:: ToggleRun()
@@ -1257,14 +1259,8 @@ StyleMove(ms, only, legal) {
     how := GameStyle()
     if (how = "Rook army" || how = "Knight army")
         return ArmyMove(ms, only, how = "Rook army" ? "r" : "n")
-    plain := how = "Normal" || how = "Troll" && (Gm.fen != "" || Gm.moves.Length >= 14)
-    if (how = "Checks") {
-        plain := true
-        for m in legal
-            if KingInCheck(ApplyMove(Gm.board, m), Gm.my = "w" ? "b" : "w")
-                plain := false
-    }
-    if plain
+    daft := how = "Troll" && Gm.fen = "" && Gm.moves.Length < 14
+    if (how = "Normal")
         return Eng.Best(ms, "", only)
     mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 400), only, how = "Speedrun" ? 8 : 80)       ; fewer moves, but further ahead
     if !lines.Length
@@ -1283,25 +1279,19 @@ StyleMove(ms, only, legal) {
             if (x.val < -90000)
                 continue
             switch how {
-                case "Aggressive":
-                    if (drop <= 70 && x.val >= -150)
-                        like := Attacking(x.m, mine, foe) - drop
-                case "Sacrifice":
-                    given := Gift(x.m, mine, foe)
-                    if (given >= 2 && drop <= 250 && x.val >= -100)
-                        like := 1000 + given * 50 - drop
-                    else if (drop <= 70 && x.val >= -150)
-                        like := Attacking(x.m, mine, foe) - drop
-                case "Checks":
-                    if (drop <= 300 && x.val >= -150 && KingInCheck(ApplyMove(Gm.board, x.m), foe))
-                        like := x.val
-                case "Troll":
-                    if (drop <= 150 && x.val >= -130)
-                        like := Silly(x.m) * 40 - drop / 4 + Random(0, 40)
-                case "King walk", "Pawn storm":
-                    walk := how = "King walk", k := Letters(ApplyMove(Gm.board, x.m)) foe, been_ := seen.Has(k) ? seen[k] : 0
-                    if (been_ < 2 && (top.val >= 300 ? x.val >= 200 && drop <= 400 : drop <= (walk ? 170 : 100) && x.val >= -170))
-                        like := (walk ? (idle < 10 ? Stroll(x.m, mine) : 0) : Storm(x.m, mine, foe)) - drop * (top.val >= 300 ? 0.25 : walk ? 0.3 : 0.8) - been_ * 100
+                case "Aggressive":                              ; at the king: checks, pawns up the board, and pieces thrown in when it's worth it
+                    k := Letters(ApplyMove(Gm.board, x.m)) foe, times := seen.Has(k) ? seen[k] : 0, given := Gift(x.m, mine, foe)
+                    if (times < 2 && drop <= (given >= 2 ? 170 : 90) && x.val >= -100)
+                        like := Attacking(x.m, mine, foe) + Storm(x.m, mine, foe) * 0.5 + (given >= 2 ? 60 : 0) - drop - times * 80
+                case "Troll":                                   ; a silly opening, then the king goes for a stroll
+                    if daft {
+                        if (drop <= 150 && x.val >= -130)
+                            like := Silly(x.m) * 40 - drop / 4 + Random(0, 40)
+                    } else {
+                        k := Letters(ApplyMove(Gm.board, x.m)) foe, times := seen.Has(k) ? seen[k] : 0
+                        if (times < 2 && (top.val >= 300 ? x.val >= 200 && drop <= 400 : drop <= 170 && x.val >= -170))
+                            like := (idle < 10 ? Stroll(x.m, mine) : 0) - drop * (top.val >= 300 ? 0.25 : 0.3) - times * 100
+                    }
             }
             if (like != "" && like > most)
                 most := like, pick := x
@@ -1333,7 +1323,7 @@ ArmyMove(ms, only, want) {
                 drop := top.val - x.val, k := Letters(ApplyMove(Gm.board, x.m)) foe, times := seen.Has(k) ? seen[k] : 0
                 if (drop > (top.val >= 250 ? 220 : top.val >= 100 ? 140 : 90) || times >= 2 || x.val < Min(top.val - 12, 10))    ; and never for a pawn that costs me the game
                     continue
-                like := -drop * 0.5 - PawnRisk(ApplyMove(Gm.board, x.m), mine, foe) * 130 - PawnsLost(x.pv, mine) * 40 - times * 40
+                like := -drop * 0.5 - PawnRisk(ApplyMove(Gm.board, x.m), mine, foe) * 130 - PawnsLost(x.pv, mine) * 40 - PawnsLost(x.pv, mine, want) * 70 - ArmyRisk(ApplyMove(Gm.board, x.m), mine, foe, want) * 40 - times * 40
                 if (like > most)
                     most := like, pick := x
             }
@@ -1348,7 +1338,7 @@ ArmyMove(ms, only, want) {
             after := ApplyMove(Gm.board, x.m), k := Letters(after) foe, times := seen.Has(k) ? seen[k] : 0
             if (times >= 2)
                 continue
-            like := (promo = want ? 1000 : 0) + (got != "." ? 60 + worth[StrLower(got)] * 20 : 0) - times * 80 - (Min(top.val, 1500) - Min(x.val, 1500)) / 15 + (x == top ? 10 : 0) - PawnsLost(x.pv, mine) * 60 - PawnRisk(after, mine, foe) * (idle < 10 ? 230 : 90)
+            like := (promo = want ? 1000 - (Cheapest(after, to, foe) && !(Cheapest(after, to, foe) = 100 && Cheapest(after, to, mine)) ? 900 : 0) : 0) + (got != "." ? 60 + worth[StrLower(got)] * 20 : 0) - times * 80 - (Min(top.val, 1500) - Min(x.val, 1500)) / 15 + (x == top ? 10 : 0) - PawnsLost(x.pv, mine) * 60 - PawnRisk(after, mine, foe) * (idle < 10 ? 230 : 90) - PawnsLost(x.pv, mine, want) * 150 - ArmyRisk(after, mine, foe, want) * 420 + Guarded(after, mine, want) * 12
             row := mine = "w" ? to // 8 : 7 - to // 8, up := mine = "w" ? 8 : -8
             if (p = "p")
                 like += 30 + row * 8
@@ -1364,16 +1354,46 @@ ArmyMove(ms, only, want) {
                 if !IsMine(q) || q = "k" || q = "p"
                     continue
                 t := Cheapest(after, i - 1, foe)
-                if !t
+                if (!t || StrLower(q) = want)                   ; those have their own rule above
                     continue
                 w := worth[StrLower(q)], like -= 25 * (Cheapest(after, i - 1, mine) ? (t = 100 ? 0 : Max(0, w - t)) : w)
             }
             if (like > most)
                 most := like, pick := x
         }
+    } else if (idle < 14) {                                     ; the army is done: checkmate, without giving any of it away
+        most := -99999
+        for x in lines {
+            if (top.val > 90000 ? x.val < 90000 || x.score > top.score + 3 : x.val < 400 || top.val - x.val > 250)
+                continue
+            after := ApplyMove(Gm.board, x.m), k := Letters(after) foe, times := seen.Has(k) ? seen[k] : 0
+            if (times >= 1)
+                continue
+            like := (top.val > 90000 ? (x.score = 1 ? 1000 : 0) - x.score * 25 : -(top.val - x.val) / 3) - (x.score = 1 && x.val > 90000 ? 0 : ArmyRisk(after, mine, foe, want) * 200 + PawnsLost(x.pv, mine, want) * 80)
+            if (like > most)
+                most := like, pick := x
+        }
     }
     Eng.score := pick.score, Eng.mate := pick.mate, Eng.depth := pick.depth, Eng.pv := pick.pv
     return pick.m
+}
+
+; The same for the pieces I'm collecting. An even swap still costs me one, so guarding only helps so much.
+ArmyRisk(board, mine, foe, want) {
+    static worth := Map("n", 3, "r", 5)
+    n := 0, p := mine = "w" ? StrUpper(want) : want, w := worth[want]
+    for i, q in board
+        if (q == p && (t := Cheapest(board, i - 1, foe)))
+            n += !Cheapest(board, i - 1, mine) ? 1.3 : t = 100 ? 0 : t < w ? 1.1 : t = w ? 1 : 0.15
+    return n
+}
+
+; How many of them have a friend looking after them.
+Guarded(board, mine, want) {
+    n := 0, p := mine = "w" ? StrUpper(want) : want
+    for i, q in board
+        n += q == p && Cheapest(board, i - 1, mine) ? 1 : 0
+    return n
 }
 
 ; How many of my pawns the other side could take right now, guarded or not: a swapped pawn is gone too.
@@ -1387,8 +1407,8 @@ PawnRisk(board, mine, foe) {
 }
 
 ; How many of my pawns are gone if the game goes the way the engine expects. One that promotes is not gone.
-PawnsLost(pv, mine) {
-    b := Gm.board, n := 0, me := true, p := mine = "w" ? "P" : "p"
+PawnsLost(pv, mine, what := "p") {
+    b := Gm.board, n := 0, me := true, p := mine = "w" ? StrUpper(what) : what
     Loop Min(8, pv.Length) {
         after := ApplyMove(b, pv[A_Index])
         if !me
@@ -2888,7 +2908,7 @@ LastOpen(*) {
     W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText("x424 y282 w270", "WINS BY PLAY STYLE")
     W.SetFont("s9 Norm c" T.txt, "Segoe UI"), rows := 0
     for name in PlayStyles {
-        won := IniRead(Ini, "Styles", name " Wins", 0), lost := IniRead(Ini, "Styles", name " Losses", 0), drew := IniRead(Ini, "Styles", name " Draws", 0)
+        won := StyleCount(name, "Wins"), lost := StyleCount(name, "Losses"), drew := StyleCount(name, "Draws")
         if (won + lost + drew = 0)
             continue
         W.AddText(Format("x424 y{} w130", 300 + rows * 18), name), W.AddText(Format("x554 y{} w140", 300 + rows * 18), won " won, " lost " lost" (drew ? ", " drew " drew" : "")), rows++
@@ -2987,6 +3007,16 @@ GameStyle() {
             Gm.roll := last := x
     }
     return Gm.roll
+}
+
+StyleNow(name) => OldStyles.Has(name) ? OldStyles[name] : name
+
+; Games with a style, counting the older ones that are part of it now.
+StyleCount(name, res) {
+    n := Number(IniRead(Ini, "Styles", name " " res, 0))
+    for old, now in OldStyles
+        n += now = name ? Number(IniRead(Ini, "Styles", old " " res, 0)) : 0
+    return n
 }
 
 Takes(m) {
@@ -3100,7 +3130,7 @@ GameFacts(g) {
 AwardCheck(g) {
     f := GameFacts(g), won := g.res = "Wins", whole := g.fen = "", wins := Number(IniRead(Ini, "Stats", "Wins", 0)), run := Number(IniRead(Ini, "Stats", "Streak", 0)), kinds := 0
     for name in PlayStyles
-        kinds += Number(IniRead(Ini, "Styles", name " Wins", 0)) > 0
+        kinds += StyleCount(name, "Wins") > 0
     ok := Map("win1", won, "win10", won && wins >= 10, "win50", won && wins >= 50, "win100", won && wins >= 100, "run5", won && run >= 5, "run10", won && run >= 10
         , "fast", won && whole && f.moves <= 15, "long", won && f.moves >= 80, "rook4", f.r >= 4, "rook7", f.r >= 7, "knight5", f.n >= 5
         , "pawns", won && whole && !f.pawns, "clean", won && whole && !f.lost, "calm", won && whole && f.took <= 3, "king", won && f.far = 8, "back", won && f.low <= -5
@@ -3382,21 +3412,35 @@ ClipFile(file) {
 }
 
 ; ---------------------------------------------------------------- updates
-; Looks at the start and every five minutes for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its
+; Looks at the start and every minute and a half for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its
 ; script, and what's new, each on a line. A small popup asks, and Yes swaps to it even in the middle of a game: the game
 ; is written down, the new version starts and carries on from there. It only takes a script that arrived whole and that
 ; AutoHotkey can read. Settings, wins and Stockfish stay. The old script is kept as "Chess Player (last version).ahk".
 UpdateCheck() {
     if (UpdateFrom = "" || Upd.req || Upd.new || Upd.win)
         return
-    UpdateFetch("version.txt", UpdateHeard)
+    if (UpdateNews = "")
+        return UpdateFetch(UpdateFrom "version.txt", UpdateHeard)
+    UpdateFetch(UpdateNews, UpdateSaw)
+}
+
+; The newest upload. Only a new one is worth looking into. GitHub answers this 60 times an hour; if it won't, the plain address will do.
+UpdateSaw(req) {
+    id := req ? Trim(req.ResponseText, " `t`r`n") : ""
+    if !(id ~= "i)^[0-9a-f]{40}$")
+        Upd.seen := "", Upd.from := UpdateFrom
+    else if (id = Upd.seen)
+        return
+    else
+        Upd.seen := id, Upd.from := RegExReplace(UpdateFrom, "[^/]+/$", id "/")
+    UpdateFetch(Upd.from "version.txt", UpdateHeard)
 }
 
 ; Gets a file without holding up the game. done(request) is called when it's here, done("") when it isn't coming.
-UpdateFetch(name, done) {
+UpdateFetch(url, done) {
     try {
         Upd.req := ComObject("WinHttp.WinHttpRequest.5.1")
-        Upd.req.Open("GET", UpdateFrom name "?" A_Now, true), Upd.req.Send()
+        Upd.req.Open("GET", url (url = UpdateNews ? "" : "?" A_Now), true), Upd.req.SetRequestHeader("Accept", url = UpdateNews ? "application/vnd.github.sha" : "*/*"), Upd.req.Send()
     } catch {
         Upd.req := ""
         return done("")
@@ -3419,8 +3463,10 @@ UpdateFetch(name, done) {
 }
 
 UpdateHeard(req) {
-    if !req
-        return                                                  ; offline: next time
+    if !req {
+        Upd.seen := ""                                         ; offline: next time
+        return
+    }
     l := StrSplit(req.ResponseText, "`n", "`r")
     if (l.Length < 2 || !(Trim(l[1]) ~= "^\d+(\.\d+){1,3}$") || !(Trim(l[2]) ~= "i)^[0-9a-f]{64}$"))
         return
@@ -3479,7 +3525,7 @@ UpdateAnswer(new, yes) {
         return
     }
     Upd.new := new, Say("Getting " new.v "...")
-    UpdateFetch("Chess%20Player.ahk", UpdateGot)
+    UpdateFetch((Upd.from != "" ? Upd.from : UpdateFrom) "Chess%20Player.ahk", UpdateGot)
 }
 
 UpdateGot(req) {
@@ -3500,7 +3546,7 @@ UpdateGot(req) {
 UpdateFailed(why) {
     try FileDelete A_ScriptDir "\Chess Player (new).ahk"
     Note("Update: " why), Say("Couldn't update: " why ". You still have " ChessVer ", and it works.")
-    Upd.no := InStr(why, "damaged") ? "" : Upd.new.v, Upd.new := ""        ; GitHub can still be sending the old file: it asks again in five minutes
+    Upd.no := InStr(why, "damaged") ? "" : Upd.new.v, Upd.new := "", Upd.seen := ""        ; GitHub can still be sending the old file: it asks again in five minutes
 }
 
 ; Waits for a good moment: not halfway a move of mine, and not between two games.
@@ -3566,7 +3612,7 @@ ResumeRun() {
 ResumeGame() {
     was := Gm.resume, Gm.resume := ""
     Gm.start := StrSplit(was.start), Gm.first := was.first, Gm.my := was.my, Gm.flip := was.flip, Gm.fen := was.fen
-    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape, Gm.roll := was.roll
+    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape, Gm.roll := StyleNow(was.roll)
     for m in StrSplit(was.moves, " ")
         if (m != "")
             Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m)
@@ -3627,39 +3673,25 @@ UiSettings(*) {
     d := S.AddDropDownList("w300 Choose" ls, lvN), d.OnEvent("Change", (c, *) => UiSet("Skill", levels[c.Value]))
 
     UiSetLabel(S, T, "PLAY STYLE")
-    says := ["Normal (just the best move)", "Aggressive (goes for the king)", "Sacrifice (gives pieces away)", "Checks (checks whenever it can)", "Troll (silly opening, then tries)", "Rook army (every pawn a rook, then mate)", "Knight army (every pawn a knight, then mate)", "King walk (the king goes for a stroll)", "Pawn storm (pushes pawns whenever it can)", "Pacifist (takes as little as it can)", "Speedrun (mate as fast as it can)", "Random (another style every game)"], st := 1
+    says := ["Normal (just the best move)", "Aggressive (checks, attacks, sacrifices)", "Speedrun (mate as fast as it can)", "Rook army (every pawn a rook, then mate)", "Knight army (every pawn a knight, then mate)", "Troll (silly opening, then the king walks)", "Pacifist (takes as little as it can)", "Random (another style every game)"], st := 1
     for i, v in PlayStyles
         st := v = PlayStyle ? i : st
     d := S.AddDropDownList("w300 Choose" st, says), d.OnEvent("Change", (c, *) => UiSet("Style", PlayStyles[c.Value]))
 
-    UiSetLabel(S, T, "MANUAL MODE: HINTS")
-    d := S.AddDropDownList("w300 Choose" Max(1, Min(3, HintMode)), ["Piece first, F8 shows where", "Whole move straight away", "Nothing until I press F8"])
-    d.OnEvent("Change", (c, *) => UiSet("Hints", c.Value))
+    UiSetLabel(S, T, "MANUAL MODE")
+    d := S.AddDropDownList("w300 Choose" (HintMode = 2 && !(Extras & 3) ? 4 : Max(1, [2, 1, 3][Max(1, Min(3, HintMode))])), ["Full help (moves, warnings, ratings)", "Small hint (which piece, F8 for where)", "Nothing until I press F8", "Only the moves"])
+    d.OnEvent("Change", (c, *) => (UiSet("Hints", [2, 1, 3, 2][c.Value]), UiSet("Extras", [3, 3, 3, 0][c.Value])))
 
-    UiSetLabel(S, T, "MANUAL MODE: EXTRAS")
-    d := S.AddDropDownList("w300 Choose" (4 - (Extras & 3)), ["Danger warning and move ratings", "Only move ratings", "Only danger warning", "None"])
-    d.OnEvent("Change", (c, *) => UiSet("Extras", 4 - c.Value))
-
-    UiSetLabel(S, T, "SHOW ON SCREEN SHARE")
-    d := S.AddDropDownList("w300 Choose" (StreamOn ? 1 : 2), ["Yes, the squares and the panel", "No, only me"])
-    d.OnEvent("Change", (c, *) => UiSet("Stream", c.Value = 1 ? 1 : 0))
-
-    UiSetLabel(S, T, "LEARN FROM LOST GAMES")
-    d := S.AddDropDownList("w300 Choose" (LearnOn ? 1 : 2), ["On (don't repeat moves that lost)", "Off"])
-    d.OnEvent("Change", (c, *) => UiSet("Learn", c.Value = 1 ? 1 : 0))
-
-    S.SetFont("s8 Bold c" T.dim, "Segoe UI"), S.AddText("xm w145 y+16", "TALK AND SOUNDS"), S.AddText("x+10 yp w145", "WIN SCREEN"), S.SetFont("s10 Norm c000000")
-    d := S.AddDropDownList("xm w145 Choose" (4 - (Fun & 3)), ["Both", "Only sounds", "Only trash talk", "None"])
-    d.OnEvent("Change", (c, *) => UiSet("Fun", 4 - c.Value))
+    Two(a, b) => (S.SetFont("s8 Bold c" T.dim, "Segoe UI"), S.AddText("xm w145 y+16", a), S.AddText("x+10 yp w145", b), S.SetFont("s10 Norm c000000"))
+    Two("TALK AND SOUNDS", "WIN SCREEN")
+    d := S.AddDropDownList("xm w145 Choose" (4 - (Fun & 3)), ["Both", "Only sounds", "Only trash talk", "None"]), d.OnEvent("Change", (c, *) => UiSet("Fun", 4 - c.Value))
     d := S.AddDropDownList("x+10 yp w145 Choose" (BigWin ? 1 : 2), ["On", "Off"]), d.OnEvent("Change", (c, *) => UiSet("BigWin", c.Value = 1 ? 1 : 0))
-
-    UiSetLabel(S, T, "MOUSE SPEED")
-    d := S.AddDropDownList("w300 Choose" (MouseSpeed + 1), ["Instant", "Fast", "Normal (easy to watch)", "Slow"])
-    d.OnEvent("Change", (c, *) => UiSet("MouseSpeed", c.Value - 1))
-
-    UiSetLabel(S, T, "MOVE PIECES BY")
-    d := S.AddDropDownList("w300 Choose" (DragMoves ? 2 : 1), ["Clicking (from, then to)", "Dragging"])
-    d.OnEvent("Change", (c, *) => UiSet("Drag", c.Value = 2))
+    Two("MOUSE SPEED", "MOVE PIECES BY")
+    d := S.AddDropDownList("xm w145 Choose" (MouseSpeed + 1), ["Instant", "Fast", "Normal", "Slow"]), d.OnEvent("Change", (c, *) => UiSet("MouseSpeed", c.Value - 1))
+    d := S.AddDropDownList("x+10 yp w145 Choose" (DragMoves ? 2 : 1), ["Clicking", "Dragging"]), d.OnEvent("Change", (c, *) => UiSet("Drag", c.Value = 2))
+    Two("LEARN FROM LOSSES", "ON SCREEN SHARE")
+    d := S.AddDropDownList("xm w145 Choose" (LearnOn ? 1 : 2), ["On", "Off"]), d.OnEvent("Change", (c, *) => UiSet("Learn", c.Value = 1 ? 1 : 0))
+    d := S.AddDropDownList("x+10 yp w145 Choose" (StreamOn ? 1 : 2), ["Show it", "Hide it"]), d.OnEvent("Change", (c, *) => UiSet("Stream", c.Value = 1 ? 1 : 0))
 
     names := [], cur := 1
     for name in ThemeOrder
