@@ -23,7 +23,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.1.2"
+ChessVer := "4.1.1"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -54,7 +54,7 @@ HintMode := Number(IniRead(Ini, "Settings", "Hints", 2))     ; 1 = piece first, 
 Extras := Number(IniRead(Ini, "Settings", "Extras", 3))      ; 1 = danger warning, 2 = move ratings, 3 = both, 0 = none
 MouseSpeed := Number(IniRead(Ini, "Settings", "MouseSpeed", 2))
 UiSize := IniRead(Ini, "Settings", "Size", "Normal")
-Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 or 3 = trash talk (2 was sounds, they are gone)
+Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 = trash talk, 2 = sounds, 3 = both, 0 = none
 LastG := "", GameWin := "", ProWin := "", GamesIni := A_ScriptDir "\Chess Games.ini"
 BigWin := Number(IniRead(Ini, "Settings", "BigWin", 1))     ; the big CHECKMATE on the screen
 BoardLook := IniRead(Ini, "Settings", "BoardLook", "Theme"), PieceLook := IniRead(Ini, "Settings", "PieceLook", "Classic")      ; how I draw the boards and pieces
@@ -846,13 +846,9 @@ TurnRound(raw, flip) => ToGrid(raw, flip)
 ; Sites have more than one set of pieces, and white and black can each wear another one. A reading that failed
 ; or fits badly means it may be another set: look which one fits best, then read again.
 ReadPieces(loose := false, all := false) {
-    static last := 0, good := 0, game := ""
+    static last := 0
     raw := ReadSet(loose, all)
-    if (Gm.HasProp("marks") && game != ObjPtr(Gm.marks))         ; a new game: look again right away
-        game := ObjPtr(Gm.marks), last := good := 0
-    if (!all && raw != "" && Gm.fit >= 0.74)
-        good := A_TickCount
-    if (all || raw != "" && Gm.fit >= 0.74 || A_TickCount - last < 700 || A_TickCount - good < 12000)
+    if (all || raw != "" && Gm.fit >= 0.74 || A_TickCount - last < 700)
         return raw
     was := [Gm.why, Gm.found, Gm.guess, Gm.hunch, Gm.fit], new := PickPieces(), last := A_TickCount
     if new
@@ -2943,9 +2939,9 @@ ThemePage() {
 
 ; ---------------------------------------------------------------- page: other
 OtherPage() {
-    W := PageStart("other", 880, 720), T := Ui.T, PageHead(W, "Other", "Trash talk, win screen, screen sharing, keys and files."), X := 356, WW := 484
-    RowMake(W, 84, "Trash talk", "A big speech bubble by the board."), Chips(W, X, 99, WW, 36, ["On", "Off"], Fun & 1 ? 1 : 2, (i) => UiSet("Fun", i = 1 ? 1 : 0))
-    RowMake(W, 158, "Win screen", "Their king falls over when it wins."), Chips(W, X, 173, WW, 36, ["On", "Off"], BigWin ? 1 : 2, (i) => UiSet("BigWin", i = 1 ? 1 : 0))
+    W := PageStart("other", 880, 720), T := Ui.T, PageHead(W, "Other", "Sounds, screen sharing, keys and files."), X := 356, WW := 484
+    RowMake(W, 84, "Talk and sounds", "Trash talk shows up on Home."), Chips(W, X, 99, WW, 36, ["Both", "Sounds", "Trash talk", "None"], 4 - (Fun & 3), (i) => UiSet("Fun", 4 - i))
+    RowMake(W, 158, "Win screen", "CHECKMATE and confetti when it wins."), Chips(W, X, 173, WW, 36, ["On", "Off"], BigWin ? 1 : 2, (i) => UiSet("BigWin", i = 1 ? 1 : 0))
     RowMake(W, 232, "On screen share", "Can others see this window and hints?"), Chips(W, X, 247, WW, 36, ["Show it", "Hide it"], StreamOn ? 1 : 2, (i) => UiSet("Stream", i = 1 ? 1 : 0))
     W.SetFont("s10 Bold c" T.dim), W.AddText("x25 y320 w600 h20", "KEYS")
     for i, k in [["F11", "Mark a corner of the board"], ["F12", "Start or stop"], ["F10", "It plays / you play"], ["F8", "Show more of the hint"], ["F9", "Save a queue button"], ["Ctrl + F11", "Hide or show this window"], ["Ctrl + F12", "Quit"]] {
@@ -3124,6 +3120,8 @@ UiStatus(msg, col := "") {
         : InStr(msg, "Thinking") ? "FFD166" : InStr(msg, "Your turn") = 1 ? "4DF0A0" : Ui.T.txt
     if (Ui.T.say != "")
         msg := Ui.T.say msg
+    if (Gm.talk != "" && A_TickCount < Gm.talkTill && StrLen(msg) <= 46)
+        msg .= "`n" Gm.talk
     for x in [Ui.status, Ui.mini.status]
         x.SetFont("c" c), x.Value := msg
 }
@@ -3166,8 +3164,8 @@ GRound(gr, argb, x, y, w, h, r) {
 }
 
 
-; ---------------------------------------------------------------- trash talk
-; Looks at the moves since last time. The biggest thing that happened may get a line.
+; ---------------------------------------------------------------- trash talk and sounds
+; Looks at the moves since last time. The biggest thing that happened gets the sound, and maybe a line in the panel.
 MoveFx() {
     n := Gm.moves.Length
     if (Gm.fxN > n)                                             ; the board was read again
@@ -3190,6 +3188,7 @@ MoveFx() {
     Gm.fxN := n
     if !top
         return
+    PlayFx(what = "promoed" ? "lose" : what = "checked" ? "check" : what)
     if (Random(1, 100) <= (top = 2 && piece = "p" ? 35 : 80))
         Talk(what, piece)
 }
@@ -3212,16 +3211,42 @@ Talk(what, piece := "") {
         if (txt != last)
             break
     }
-    last := txt, Gm.talk := StrReplace(txt, "{}", names.Has(piece) ? names[piece] : "piece")
-    TalkShow(Gm.talk, what ~= "^(take|check|promo|Wins)$" ? 0xFF1E9A62 : what = "Draws" ? 0xFF5A6478 : 0xFFD8444F)
+    last := txt, Gm.talk := StrReplace(txt, "{}", names.Has(piece) ? names[piece] : "piece"), Gm.talkTill := A_TickCount + 9000
 }
 
 ; Made here instead of kept in sound files, so the script is all anyone needs. Each note is [pitch, milliseconds].
+PlayFx(name) {
+    static made := Map(), notes := Map("take", [[540, 40], [270, 100]], "lose", [[310, 70], [185, 150]], "check", [[880, 80], [1175, 150]]
+        , "promo", [[523, 70], [659, 70], [784, 70], [1047, 220]], "Wins", [[523, 110], [659, 110], [784, 110], [1047, 230], [784, 110], [1047, 520]]
+        , "Losses", [[392, 230], [370, 230], [349, 230], [330, 620]], "Draws", [[440, 150], [440, 260]])
+    if !(Fun & 2)
+        return
+    if !made.Has(name)
+        made[name] := MakeWav(notes[name])
+    DllCall("winmm\PlaySoundW", "ptr", made[name], "ptr", 0, "uint", 7)          ; carries on while the game does
+}
 
+MakeWav(notes) {
+    rate := 22050, n := 0
+    for x in notes
+        n += rate * x[2] // 1000
+    w := Buffer(44 + n * 2, 0), at := 44
+    StrPut("RIFF", w, 4, "CP0"), NumPut("uint", 36 + n * 2, w, 4), StrPut("WAVEfmt ", w.Ptr + 8, 8, "CP0")
+    NumPut("uint", 16, "ushort", 1, "ushort", 1, "uint", rate, "uint", rate * 2, "ushort", 2, "ushort", 16, w, 16)
+    StrPut("data", w.Ptr + 36, 4, "CP0"), NumPut("uint", n * 2, w, 40)
+    for x in notes {
+        c := rate * x[2] // 1000, k := 6.2831853 * x[1] / rate
+        Loop c {
+            i := A_Index, v := (Sin(k * i) + 0.35 * Sin(2 * k * i)) * Exp(-3 * i / c) * Min(1, i / 60, (c - i) / 60)
+            NumPut("short", Round(v * 8500), w, at), at += 2
+        }
+    }
+    return w
+}
 
 ; ---------------------------------------------------------------- the last game: how it went, and playing it back
 GameEnded(res) {
-    how := GameStyle(), Gm.result := res, Talk(res)
+    how := GameStyle(), Gm.result := res, PlayFx(res), Talk(res)
     IniWrite Number(IniRead(Ini, "Styles", how " " res, 0)) + 1, Ini, "Styles", how " " res
     try {
         if (res = "Wins" && BigWin) {
@@ -3661,160 +3686,47 @@ AwardsOpen(*) {
 
 ; ---------------------------------------------------------------- the win screen
 ; Confetti and CHECKMATE over the board for four seconds. Clicks go straight through it.
-; Puts a drawing on a see-through window, a = how solid (0 to 1). The drawing is gone after this.
-Layer(hwnd, bg, W, H, a := 1) {
-    DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "ptr", bg[1], "ptr*", &hbm := 0, "uint", 0)
-    DllCall("gdiplus\GdipDeleteGraphics", "ptr", bg[2]), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
-    dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr"), old := DllCall("SelectObject", "ptr", dc, "ptr", hbm, "ptr")
-    ok := DllCall("UpdateLayeredWindow", "ptr", hwnd, "ptr", 0, "ptr", 0, "int64*", W | H << 32, "ptr", dc, "int64*", 0, "uint", 0, "uint*", 0x01000000 | Round(255 * Max(0, Min(1, a))) << 16, "uint", 2)
-    DllCall("SelectObject", "ptr", dc, "ptr", old), DllCall("DeleteDC", "ptr", dc), DllCall("DeleteObject", "ptr", hbm)
-    return ok
-}
-
-; How wide a bold text comes out.
-GWide(txt, size) {
-    bg := GBegin(4, 4)
-    DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI", "ptr", 0, "ptr*", &fam := 0)
-    DllCall("gdiplus\GdipCreateFont", "ptr", fam, "float", size, "int", 1, "int", 2, "ptr*", &fnt := 0)
-    DllCall("gdiplus\GdipStringFormatGetGenericTypographic", "ptr*", &fmt := 0)
-    rc := Buffer(16, 0), NumPut("float", 9000, "float", 900, rc, 8), box := Buffer(16, 0)
-    DllCall("gdiplus\GdipMeasureString", "ptr", bg[2], "wstr", txt, "int", -1, "ptr", fnt, "ptr", rc, "ptr", fmt, "ptr", box, "ptr", 0, "ptr", 0)
-    DllCall("gdiplus\GdipDeleteFont", "ptr", fnt), DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
-    DllCall("gdiplus\GdipDeleteGraphics", "ptr", bg[2]), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
-    return NumGet(box, 8, "float")
-}
-
-; Trash talk in a big speech bubble right by the board. Clicks go through it and it never covers the board
-; if there's room anywhere next to it.
-TalkShow(txt, col) {
-    static g := "", t0 := 0, say := "", tint := 0, W := 0, H := 0, z := 1
-    if !Brd.w
-        return
-    k := Max(0.75, Min(1.3, Brd.w / 900)), z := k, say := txt, tint := col
-    W := Round((GWide(txt, 34) + 130) * k), H := Round(84 * k), at := TalkSpot(W, H)
-    if !IsObject(g)
-        g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale", "Chess Player - Talk")
-    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
-    t0 := A_TickCount
-    SetTimer Frame_, 16
-    Frame_()
-    Frame_() {
-        local s := (A_TickCount - t0) / 1000, pop, bg, w1, h1
-        if (s > 4.2) {
-            SetTimer Frame_, 0
-            g.Destroy(), g := ""
-            return
-        }
-        if (s > 0.4 && s < 3.7) {                               ; nothing moves: draw it once more and wait
-            SetTimer Frame_, -Max(20, Round(3700 - s * 1000))
-            pop := 1
-        } else {
-            SetTimer Frame_, 16
-            pop := s < 0.16 ? 0.7 + 0.35 * s / 0.16 : s < 0.28 ? 1.05 - 0.05 * (s - 0.16) / 0.12 : 1
-        }
-        bg := GBegin(W, H), w1 := W / z, h1 := H / z
-        DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", bg[2], "float", W / 2, "float", H / 2, "int", 0)
-        DllCall("gdiplus\GdipScaleWorldTransform", "ptr", bg[2], "float", z * pop * 0.95, "float", z * pop * 0.95, "int", 0)
-        DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", bg[2], "float", -w1 / 2, "float", -h1 / 2, "int", 0)
-        GRound(bg[2], tint, 0, 0, w1, h1, 22), GRound(bg[2], 0xFFFFFFFF, 5, 5, w1 - 10, h1 - 10, 18)
-        GFill(bg[2], tint, 17, 17, 50, 50, true), GText(bg[2], Chr(0x265E), 17, 14, 50, 54, 0xFFFFFFFF, 36, "Segoe UI Symbol")
-        GText(bg[2], say, 72, 5, w1 - 84, h1 - 12, 0xFF14161C, 34)
-        Layer(g.Hwnd, bg, W, H, s > 3.7 ? (4.2 - s) / 0.5 : 1)
-    }
-}
-
-; Above the board, under it, or next to it. If it all is full: over the top edge of the board (my own pictures don't show it).
-TalkSpot(W, H) {
-    mid := Brd.x + (Brd.w - W) // 2
-    Loop MonitorGetCount() {
-        MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
-        if (Brd.x + Brd.w // 2 < l || Brd.x + Brd.w // 2 >= r || Brd.y + Brd.h // 2 < t || Brd.y + Brd.h // 2 >= b)
-            continue
-        x := Max(l + 4, Min(r - W - 4, mid))
-        for at in [[x, Brd.y - H - 6], [x, Brd.y + Brd.h + 6], [Brd.x + Brd.w + 12, Brd.y + Brd.h // 3], [Brd.x - W - 12, Brd.y + Brd.h // 3]]
-            if (at[1] >= l && at[1] + W <= r && at[2] >= t && at[2] + H <= b)
-                return at
-        return [x, Max(t, Brd.y)]
-    }
-    return [mid, Brd.y]
-}
-
-; The win: a dark band opens over the board, their king tips over and hits the ground, and CHECKMATE slams in.
 WinScreen(line) {
     static on := ""
     if IsObject(on)
         return
-    W := Max(640, Brd.w), H := Round(W * 0.56), z := W / 1000, ends := 4.8, hit := 1.05, sparks := [], dust := []
+    W := 900, H := 560, cols := [0xFFFFC83D, 0xFF4DF0A0, 0xFFFF6B6B, 0xFF5AB0FF, 0xFFC08CFF, 0xFFFFFFFF], bits := []
     g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale", "Chess Player - Checkmate")
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", StreamOn && !QueueOn ? 0 : 0x11)
-    Loop 46
-        sparks.Push({x: Random(0, 1000), y: Random(0, 560), v: Random(25, 110), s: Random(20, 55) / 10, t: Random(0, 628) / 100, w: Random(6, 30)})
-    Loop 44
-        dust.Push({a: Random(0, 314) / 100, v: Random(120, 620), s: Random(4, 13), gold: Mod(A_Index, 3)})
-    letters := [], full := 0, size := 128, king := Gm.my = "w" ? "k" : "K"
-    for c in StrSplit("CHECKMATE")
-        wide := GWide(c, size) + 5, letters.Push({c: c, x: full, w: wide}), full += wide
-    DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI Symbol", "ptr", 0, "ptr*", &fam := 0)
+    Loop 110
+        bits.Push({x: W / 2 + Random(-60, 60), y: H * 0.55, vx: Random(-560, 560), vy: Random(-900, -250), s: Random(7, 14), c: cols[Mod(A_Index, 6) + 1], t: Random(0, 628) / 100, r: Random(4, 11)})
     g.Show(Format("x{} y{} w{} h{} NoActivate", Round(Brd.x + Brd.w / 2 - W / 2), Round(Brd.y + Brd.h / 2 - H / 2), W, H))
     on := g, t0 := A_TickCount
-    SetTimer Frame_, 16
-    Move_(gr, x, y) => DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", x, "float", y, "int", 0)
+    SetTimer Frame_, 33
     Frame_() {
-        local s := (A_TickCount - t0) / 1000, bg, gr, open, half, after, shake, turn, k, big, i, b, d, L, y, r
-        if (s > ends) {
+        s := (A_TickCount - t0) / 1000
+        if (s > 4) {
             SetTimer Frame_, 0
-            on := "", g.Destroy(), DllCall("gdiplus\GdipDeleteFontFamily", "ptr", fam)
+            on := "", g.Destroy()
             return
         }
-        bg := GBegin(W / z, H / z, z), gr := bg[2], after := s - hit
-        ; the band opens from a line, and closes to one
-        open := s < 0.28 ? 1 - (1 - s / 0.28) ** 3 : s > ends - 0.3 ? Max(0, (ends - s) / 0.3) ** 2 : 1
-        half := Max(3, 262 * open)
-        GFill(gr, 0xEE0B0C12, 0, 280 - half, 1000, half * 2)
-        GFill(gr, 0xFFFFC83D, 0, 280 - half, 1000, 5), GFill(gr, 0xFFFFC83D, 0, 275 + half, 1000, 5)
-        if (open > 0.97) {
-            shake := after > 0 && after < 0.4 ? 13 * (1 - after / 0.4) : 0
-            if shake
-                Move_(gr, shake * Sin(s * 95), shake * Cos(s * 80))
-            for b in sparks {
-                y := 540 - Mod(540 - b.y + b.v * s, 510)
-                GFill(gr, Round(150 * Min(1, (y - 20) / 200)) << 24 | 0xFFC83D, b.x + b.w * Sin(b.t + s * 1.6), y, b.s, b.s, true)
-            }
-            ; the king: wobbles, falls on its side, bounces once
-            k := (s - 0.45) / (hit - 0.45)
-            turn := s < 0.45 ? 4 * Sin((s - 0.28) * 36) : k < 1 ? 90 * k ** 3 : after < 0.22 ? 90 - 9 * Sin(after / 0.22 * 3.14159) : 90
-            GFill(gr, 0x60000000, 380 - 20 * Min(1, Max(0, k)), 236, 240 + 40 * Min(1, Max(0, k)), 20, true)
-            Move_(gr, 542 - 132 * Min(1, Max(0, k)), 244), DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", turn, "int", 0)
-            GPiece(gr, fam, king, -160, -212, 236)
-            DllCall("gdiplus\GdipRotateWorldTransform", "ptr", gr, "float", -turn, "int", 0), Move_(gr, -542 + 132 * Min(1, Max(0, k)), -244)
-            if (after > 0) {
-                if (after < 0.12)
-                    GFill(gr, Round(190 * (1 - after / 0.12)) << 24 | 0xFFFFFF, -20, 18, 1040, 524)
-                if (after < 0.8) {
-                    r := 60 + 760 * (1 - (1 - after / 0.8) ** 3)
-                    DllCall("gdiplus\GdipCreatePen1", "uint", Round(230 * (1 - after / 0.8)) << 24 | 0xFFC83D, "float", 12 * (1 - after / 0.8) + 1, "int", 2, "ptr*", &pn := 0)
-                    DllCall("gdiplus\GdipDrawEllipse", "ptr", gr, "ptr", pn, "float", 500 - r, "float", 240 - r * 0.24, "float", r * 2, "float", r * 0.48), DllCall("gdiplus\GdipDeletePen", "ptr", pn)
-                    for d in dust
-                        big := d.s * (1 - after / 0.8), GFill(gr, d.gold ? 0xFFFFC83D : 0xFFFFFFFF, 500 + Cos(d.a) * d.v * after, Min(520, 236 - Sin(d.a) * d.v * after * 0.8 + 520 * after * after), big, big, true)
-                }
-                ; one letter after the other comes down from huge to its place
-                for i, L in letters {
-                    k := (after - 0.1 - i * 0.05) / 0.17
-                    if (k <= 0)
-                        continue
-                    k := Min(1, k), big := size * (1 + 1.5 * (1 - k) ** 2), y := 335
-                    GText(gr, L.c, 500 - full / 2 + L.x + L.w / 2 - 200 + 5, y - 140 + 6, 400, 280, Round(255 * k) << 24, big)
-                    r := after - 0.75 - i * 0.05                ; a shine runs over them
-                    GText(gr, L.c, 500 - full / 2 + L.x + L.w / 2 - 200, y - 140, 400, 280, Round(255 * k) << 24 | (r > 0 && r < 0.13 ? 0xFFFFFF : 0xFFC83D), big)
-                }
-                if (after > 0.8)
-                    k := Min(1, (after - 0.8) / 0.25), GText(gr, line, 0, 424 + 24 * (1 - k) ** 2, 1000, 60, Round(255 * k) << 24 | 0xFFFFFF, 36)
-            }
+        bg := GBegin(W, H), gr := bg[2]
+        for b in bits {
+            wide := b.s * Abs(Cos(b.t + b.r * s)), x := b.x + b.vx * s * (1 - s * 0.08), y := b.y + b.vy * s + 330 * s * s
+            if (y < H && x > 0 && x < W)
+                GFill(gr, b.c, x - wide / 2, y, Max(1.5, wide), b.s * 1.4)
         }
-        Layer(g.Hwnd, bg, W, H)
+        grow := s < 0.35 ? 1.25 * s / 0.35 : s < 0.5 ? 1.25 - 0.25 * (s - 0.35) / 0.15 : 1
+        for d in [[-3, 0], [3, 0], [0, -3], [0, 3], [4, 5]]
+            GText(gr, "CHECKMATE", d[1], H * 0.32 + d[2], W, 120, 0xE0101014, Max(1, 100 * grow))
+        GText(gr, "CHECKMATE", 0, H * 0.32, W, 120, 0xFFFFC83D, Max(1, 100 * grow))
+        if (s > 0.5) {
+            for d in [[-2, 0], [2, 0], [0, -2], [0, 2]]
+                GText(gr, line, d[1], H * 0.53 + d[2], W, 44, 0xE0101014, 28)
+            GText(gr, line, 0, H * 0.53, W, 44, 0xFFFFFFFF, 28)
+        }
+        DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "ptr", bg[1], "ptr*", &hbm := 0, "uint", 0)
+        DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("gdiplus\GdipDisposeImage", "ptr", bg[1])
+        dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr"), old := DllCall("SelectObject", "ptr", dc, "ptr", hbm, "ptr")
+        DllCall("UpdateLayeredWindow", "ptr", g.Hwnd, "ptr", 0, "ptr", 0, "int64*", W | H << 32, "ptr", dc, "int64*", 0, "uint", 0, "uint*", 0x01000000 | Round(255 * Max(0, Min(1, (4 - s) / 0.6))) << 16, "uint", 2)
+        DllCall("SelectObject", "ptr", dc, "ptr", old), DllCall("DeleteDC", "ptr", dc), DllCall("DeleteObject", "ptr", hbm)
     }
 }
-
 
 ; ---------------------------------------------------------------- the last 20 games
 ; Each has a place of its own in "Chess Games.ini"; the newest takes the place of the oldest.
@@ -4745,7 +4657,7 @@ InviteShow() {
     yes.OnEvent("Click", (*) => (g.Destroy(), Net.win := "", FriendGame(v.name, v.chess), SetTimer(InviteShow, -400))), no.OnEvent("Click", (*) => (g.Destroy(), Net.win := "", SetTimer(InviteShow, -400)))
     W := Round(W * g.z), H := Round(H * g.z), at := UpdateSpot(W, H), DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g), NetSend("seen")
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g), PlayFx("check"), NetSend("seen")
 }
 
 ; ---------------------------------------------------------------- the live leaderboard
@@ -5084,6 +4996,7 @@ UpdateAsk(new) {
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
     g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
+    PlayFx("check")
 }
 
 ; On top of the panel, or in a corner if the panel is hidden or on the board. Never where a click of mine could hit it.

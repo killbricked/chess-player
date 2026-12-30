@@ -1,3 +1,3 @@
-4.1.2
-62719fe326b3ef65036b3f3a98e6570e04800163abe04d296c52f283d2a5ba03
-Big new menu, profiles with logins, a new win screen, and it reads the new pieces.
+4.1.1
+3de85ea6fcd57385d85799b1185c19f9eea0a18b3ffcbabf7712cfc2b92c71b4
+Back to 4.1.1 for now: 4.1.2 had a bug.
