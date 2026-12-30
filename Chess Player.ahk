@@ -22,7 +22,7 @@ ClickGap   := 80      ; ms between the two clicks of a move
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
-ChessVer := "3.2"
+ChessVer := "3.3"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -1324,7 +1324,18 @@ ArmyMove(ms, only, want) {
             for x in lines
                 if (x.m = SubStr(top.m, 1, 4) want && (x.val >= 300 || top.val - x.val <= 100))
                     pick := x
-    } else if (pawns && idle < 14 && Gm.moves.Length < 260) {
+        if (StrLen(top.m) < 5 && top.val > -60) {               ; every pawn counts, unless I'm losing: then only the best move does
+            most := -99999
+            for x in lines {
+                drop := top.val - x.val, k := Letters(ApplyMove(Gm.board, x.m)) foe, times := seen.Has(k) ? seen[k] : 0
+                if (drop > (top.val >= 250 ? 220 : top.val >= 100 ? 140 : 90) || times >= 2 || x.val < Min(top.val - 12, 10))    ; and never for a pawn that costs me the game
+                    continue
+                like := -drop * 0.5 - PawnRisk(ApplyMove(Gm.board, x.m), mine, foe) * 130 - PawnsLost(x.pv, mine) * 40 - times * 40
+                if (like > most)
+                    most := like, pick := x
+            }
+        }
+    } else if (pawns && idle < 20 && Gm.moves.Length < 260) {
         most := -99999
         for x in lines {
             promo := SubStr(x.m, 5)
@@ -1334,7 +1345,7 @@ ArmyMove(ms, only, want) {
             after := ApplyMove(Gm.board, x.m), k := Letters(after) foe, times := seen.Has(k) ? seen[k] : 0
             if (times >= 2)
                 continue
-            like := (promo = want ? 1000 : 0) + (got != "." ? 60 + worth[StrLower(got)] * 20 : 0) - times * 80 - (Min(top.val, 1500) - Min(x.val, 1500)) / 15 + (x == top ? 10 : 0)
+            like := (promo = want ? 1000 : 0) + (got != "." ? 60 + worth[StrLower(got)] * 20 : 0) - times * 80 - (Min(top.val, 1500) - Min(x.val, 1500)) / 15 + (x == top ? 10 : 0) - PawnsLost(x.pv, mine) * 60 - PawnRisk(after, mine, foe) * (idle < 10 ? 230 : 90)
             row := mine = "w" ? to // 8 : 7 - to // 8, up := mine = "w" ? 8 : -8
             if (p = "p")
                 like += 30 + row * 8
@@ -1347,7 +1358,7 @@ ArmyMove(ms, only, want) {
             if KingInCheck(after, foe)
                 like -= 10
             for i, q in after {                                 ; what this leaves hanging
-                if !IsMine(q) || q = "k"
+                if !IsMine(q) || q = "k" || q = "p"
                     continue
                 t := Cheapest(after, i - 1, foe)
                 if !t
@@ -1360,6 +1371,29 @@ ArmyMove(ms, only, want) {
     }
     Eng.score := pick.score, Eng.mate := pick.mate, Eng.depth := pick.depth, Eng.pv := pick.pv
     return pick.m
+}
+
+; How many of my pawns the other side could take right now, guarded or not: a swapped pawn is gone too.
+; Taking a guarded one with a big piece costs them more than it's worth, so that counts for less.
+PawnRisk(board, mine, foe) {
+    n := 0, p := mine = "w" ? "P" : "p"
+    for i, q in board
+        if (q == p && (t := Cheapest(board, i - 1, foe)))
+            n += !Cheapest(board, i - 1, mine) ? 1.2 : t = 100 ? 0 : t = 1 ? 1 : t = 3 ? 0.7 : 0.4
+    return n
+}
+
+; How many of my pawns are gone if the game goes the way the engine expects. One that promotes is not gone.
+PawnsLost(pv, mine) {
+    b := Gm.board, n := 0, me := true, p := mine = "w" ? "P" : "p"
+    Loop Min(8, pv.Length) {
+        after := ApplyMove(b, pv[A_Index])
+        if !me
+            for i, q in b
+                n += q == p && !(after[i] == p)
+        b := after, me := !me
+    }
+    return n
 }
 
 ; How often each position has been on the board, and for how many of my moves nothing has been taken or pushed.
