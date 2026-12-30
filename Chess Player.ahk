@@ -22,7 +22,7 @@ ClickGap   := 80      ; ms between the two clicks of a move
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
-ChessVer := "3.1"
+ChessVer := "3.2"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -58,13 +58,16 @@ Themes := Map(
     "Lichess", {bg: "161512", card: "262421", line: "3A3835", txt: "DDDDDD", dim: "999999", acc: "3692E7", btn: "34322E", btnH: "44423D"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
 ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
-Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: ""}
+Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: ""}
+Upd := {req: "", new: "", win: "", no: ""}
 Eng := ""
 Ui := ""
 OnExit(ChessExit)
 UiInit()
 SetTimer QueueWatch, 1000
+SetTimer ResumeRun, -200
 SetTimer UpdateCheck, -2500
+SetTimer () => SetTimer(UpdateCheck, 300000), -5000
 
 F11:: MarkCorner()
 F12:: ToggleRun()
@@ -176,7 +179,7 @@ GameLoop() {
         try PlayGame()
         catch as e
             msg := "Stopped: " e.Message, Note("Stopped: " e.Message " (line " e.Line ") " Gm.why), Say(msg)
-        Gm.play := false
+        Gm.play := false, Gm.busy := false
         try LearnFromGame()
         try KeepGame()
         catch as e
@@ -438,11 +441,16 @@ LearnFromGame() {
 }
 
 PlayGame() {
-    SetupGame()
-    Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := false, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := ""
+    played := false
+    if IsObject(Gm.resume)
+        played := ResumeGame()
+    else
+        SetupGame()
+    Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := ""
     UiBoard(), UiMoves(), UiInfo()
     Say((PlayMode = "Manual" ? "You are " : "Playing ") (Gm.my = "w" ? "white" : "black") ". F12 = stop")
     while Gm.running {
+        Gm.busy := false
         Eng.Position(Gm.moves, Gm.fen)
         legal := Eng.Legal()
         if !legal.Length {
@@ -516,6 +524,7 @@ PlayGame() {
                     Gm.log.Pop()
                 continue
             }
+            Gm.busy := true                                     ; no swapping to a new version until this move is written down
             PlayMove(best)
             reply := WaitForMine(best, next)
             if (reply = "no" && Fits(ReadStable(), before)) {
@@ -532,6 +541,7 @@ PlayGame() {
                 }
                 if !Gm.shape
                     throw Error("my move " best " didn't show on the board")
+                Gm.busy := false
                 Note("My move " best " did not go in, waiting for the board to change")
                 Say("My move didn't go in. Is it their turn? Waiting for the board to change...")
                 while Gm.running {
@@ -2927,55 +2937,204 @@ ReplayMistake() {
 }
 
 ; ---------------------------------------------------------------- updates
-; Looks once at the start for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its script, and what's new,
-; each on a line. It asks first, and only takes a script that arrived whole and that AutoHotkey can read.
-; Settings, wins and Stockfish stay as they are. The old script is kept as "Chess Player (last version).ahk".
+; Looks at the start and every five minutes for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its
+; script, and what's new, each on a line. A small popup asks, and Yes swaps to it even in the middle of a game: the game
+; is written down, the new version starts and carries on from there. It only takes a script that arrived whole and that
+; AutoHotkey can read. Settings, wins and Stockfish stay. The old script is kept as "Chess Player (last version).ahk".
 UpdateCheck() {
-    static new := ""
-    if (UpdateFrom = "")
+    if (UpdateFrom = "" || Upd.req || Upd.new || Upd.win)
         return
-    tmp := A_Temp "\chess-version-" ProcessExist() ".txt"
-    if !IsObject(new) {
-        try {
-            Download "*0 " UpdateFrom "version.txt?" A_Now, tmp
-            l := StrSplit(FileRead(tmp, "UTF-8"), "`n", "`r"), FileDelete(tmp)
-        } catch {
-            try FileDelete tmp
-            return                                              ; offline: next time
-        }
-        if (l.Length < 2 || !(Trim(l[1]) ~= "^\d+(\.\d+){1,3}$") || !(Trim(l[2]) ~= "i)^[0-9a-f]{64}$") || VerCompare(Trim(l[1]), ChessVer) <= 0)
-            return
-        new := {v: Trim(l[1]), sum: Trim(l[2]), what: l.Length > 2 ? SubStr(Trim(l[3]), 1, 300) : ""}
-    }
-    if (Gm.running || Gm.loop) {                                ; not in the middle of a game
-        SetTimer UpdateCheck, -5000
-        return
-    }
-    if UpdateAsk(new)
-        UpdateGet(new)
+    UpdateFetch("version.txt", UpdateHeard)
 }
 
-UpdateAsk(new) => MsgBox("Version " new.v " is out. You have " ChessVer "." (new.what != "" ? "`n`nNew: " new.what : "") "`n`nUpdate now? It only takes a second."
-    , "Chess Player", "YesNo Iconi 0x40000") = "Yes"
-
-UpdateGet(new) {
-    tmp := A_ScriptDir "\Chess Player (new).ahk", old := A_ScriptDir "\Chess Player (last version).ahk"
+; Gets a file without holding up the game. done(request) is called when it's here, done("") when it isn't coming.
+UpdateFetch(name, done) {
     try {
-        Say("Updating...")
-        Download "*0 " UpdateFrom "Chess%20Player.ahk?" A_Now, tmp
-        if (Sha256(tmp) != StrLower(new.sum))
+        Upd.req := ComObject("WinHttp.WinHttpRequest.5.1")
+        Upd.req.Open("GET", UpdateFrom name "?" A_Now, true), Upd.req.Send()
+    } catch {
+        Upd.req := ""
+        return done("")
+    }
+    since := A_TickCount
+    Look_() {
+        try here := Upd.req.WaitForResponse(0)
+        catch
+            here := -2
+        if (!here && A_TickCount - since < 30000)
+            return
+        SetTimer Look_, 0
+        req := Upd.req, Upd.req := "", ok := false
+        try ok := here && here != -2 && req.Status = 200
+        if !here
+            try req.Abort()
+        done(ok ? req : "")
+    }
+    SetTimer Look_, 150
+}
+
+UpdateHeard(req) {
+    if !req
+        return                                                  ; offline: next time
+    l := StrSplit(req.ResponseText, "`n", "`r")
+    if (l.Length < 2 || !(Trim(l[1]) ~= "^\d+(\.\d+){1,3}$") || !(Trim(l[2]) ~= "i)^[0-9a-f]{64}$"))
+        return
+    if (VerCompare(Trim(l[1]), ChessVer) <= 0 || Trim(l[1]) = Upd.no)
+        return
+    UpdateAsk({v: Trim(l[1]), sum: Trim(l[2]), what: l.Length > 2 ? SubStr(Trim(l[3]), 1, 140) : ""})
+}
+
+; The popup. It never takes the keyboard, my pictures of the board don't show it, and it stays off the board.
+UpdateAsk(new) {
+    T := Ui.T, W := 340, H := new.what = "" ? 128 : 170
+    g := Upd.win := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Update")
+    g.BackColor := T.card
+    g.AddText(Format("x0 y0 w{} h3 Background{}", W, T.acc))
+    g.SetFont("s12 Bold c" T.txt, "Segoe UI"), g.AddText(Format("x18 y16 w{} h24", W - 36), "New update " new.v " has released")
+    if (new.what != "")
+        g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y42 w{} h46", W - 36), new.what)
+    g.SetFont("s10 Norm c" T.txt), g.AddText(Format("x18 y{} w{} h20", H - 80, W - 36), "Swap to that?")
+    g.SetFont("s10 Bold cFFFFFF")
+    yes := g.AddText(Format("x18 y{} w148 h34 Center +0x200 Background1E7A52", H - 50), "Yes")
+    g.SetFont("c" T.txt), no := g.AddText(Format("x174 y{} w148 h34 Center +0x200 Background{}", H - 50, T.btn), "No")
+    yes.OnEvent("Click", (*) => UpdateAnswer(new, true)), no.OnEvent("Click", (*) => UpdateAnswer(new, false))
+    at := UpdateSpot(W, H)
+    DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H))
+    PlayFx("check")
+}
+
+; On top of the panel, or in a corner if the panel is hidden or on the board. Never where a click of mine could hit it.
+UpdateSpot(W, H) {
+    Free(x, y) => !Brd.w || x >= Brd.x + Brd.w + 8 || x + W <= Brd.x - 8 || y >= Brd.y + Brd.h + 8 || y + H <= Brd.y - 8
+    if Ui.shown {
+        try {
+            WinGetPos &px, &py, , &ph, Ui.Hwnd
+            for y in [py + 56, py, py + ph - H]
+                if Free(px, y)
+                    return [px, y]
+        }
+    }
+    Loop MonitorGetCount() {
+        MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
+        for at in [[r - W - 20, b - H - 20], [r - W - 20, t + 20], [l + 20, b - H - 20], [l + 20, t + 20]]
+            if Free(at[1], at[2])
+                return at
+    }
+    return [A_ScreenWidth - W - 20, 0]
+}
+
+UpdateAnswer(new, yes) {
+    if !Upd.win
+        return
+    Upd.win.Destroy(), Upd.win := ""
+    if !yes {
+        Upd.no := new.v                                         ; asks again the next time it's opened
+        return
+    }
+    Upd.new := new, Say("Getting " new.v "...")
+    UpdateFetch("Chess%20Player.ahk", UpdateGot)
+}
+
+UpdateGot(req) {
+    tmp := A_ScriptDir "\Chess Player (new).ahk"
+    try {
+        if !req
+            throw Error("the download didn't work")
+        s := ComObject("ADODB.Stream"), s.Type := 1, s.Open(), s.Write(req.ResponseBody), s.SaveToFile(tmp, 2), s.Close()
+        if (Sha256(tmp) != StrLower(Upd.new.sum))
             throw Error("the download was damaged")
         if RunWait('"' A_AhkPath '" /ErrorStdOut /validate "' tmp '"', , "Hide")
             throw Error("the new version doesn't open")
-        FileCopy A_ScriptFullPath, old, 1
-        FileMove tmp, A_ScriptFullPath, 1
-    } catch as e {
-        try FileDelete tmp
-        Note("Update: " e.Message), Say("Couldn't update: " e.Message ". You still have " ChessVer ", and it works.")
+    } catch as e
+        return UpdateFailed(e.Message)
+    UpdateSwap()
+}
+
+UpdateFailed(why) {
+    try FileDelete A_ScriptDir "\Chess Player (new).ahk"
+    Note("Update: " why), Say("Couldn't update: " why ". You still have " ChessVer ", and it works.")
+    Upd.no := Upd.new.v, Upd.new := ""
+}
+
+; Waits for a good moment: not halfway a move of mine, and not between two games.
+UpdateSwap() {
+    if (Gm.busy || Gm.loop && !Gm.play) {
+        SetTimer UpdateSwap, -100
         return
     }
-    Note("Updated from " ChessVer " to " new.v)
+    try {
+        FileCopy A_ScriptFullPath, A_ScriptDir "\Chess Player (last version).ahk", 1
+        FileMove A_ScriptDir "\Chess Player (new).ahk", A_ScriptFullPath, 1
+    } catch as e
+        return UpdateFailed(e.Message)
+    try ResumeSave()
+    catch as e
+        Note("Couldn't write the game down: " e.Message)
+    Note("Updated from " ChessVer " to " Upd.new.v)
     Reload
+}
+
+; ---- carrying on after the swap
+ResumeSave() {
+    try IniDelete Ini, "Resume"
+    for k in ["X", "Y", "W", "H"]
+        IniWrite Brd.%k%, Ini, "Board", k
+    going := Gm.running && Gm.HasProp("start") && Gm.board.Length = 64, log := ""
+    if going {
+        key := BoardFen(Gm.board) " " Gm.my
+        for x in Gm.log
+            if !(A_Index = Gm.log.Length && x[1] = key)         ; the move it was still thinking about
+                log .= (log = "" ? "" : ";") x[1] "|" x[2] "|" x[3]
+        for k, v in Map("Start", Together(Gm.start, ""), "First", Gm.first, "My", Gm.my, "Flip", Gm.flip, "Fen", Gm.fen, "Moves", Together(Gm.moves), "Log", log, "Shape", Gm.shape, "Played", Gm.played, "Games", Gm.games)
+            IniWrite v, Ini, "Resume", k
+    }
+    IniWrite !Ui.shown, Ini, "Resume", "Hidden"
+    IniWrite going ? 2 : Gm.running, Ini, "Resume", "Running"   ; 1 = it was still reading the board
+    IniWrite A_NowUTC, Ini, "Resume", "At"
+}
+
+; Straight after the swap: the same game, the same side, the same settings.
+ResumeRun() {
+    global Eng
+    Get(k) => IniRead(Ini, "Resume", k, "")
+    at := Get("At")
+    if (at = "")
+        return
+    was := {start: Get("Start"), first: Get("First"), my: Get("My"), flip: Get("Flip") = "1", fen: Get("Fen"), moves: Get("Moves"), log: Get("Log"), shape: Get("Shape") = "1", played: Get("Played") = "1", games: Get("Games")}
+    running := Get("Running"), hidden := Get("Hidden") = "1"
+    try IniDelete Ini, "Resume"
+    if (DateDiff(A_NowUTC, at, "Seconds") > 90)                 ; an old one: that game is long over
+        return
+    if (hidden && Ui.shown)
+        UiToggle()
+    Say("You're on " ChessVer " now.")
+    if (!running || !Brd.w || Gm.running)
+        return
+    if (running = 2 && StrLen(was.start) = 64)
+        Gm.resume := was
+    ToggleRun()
+}
+
+; Puts the written down game back. The board comes from the moves, so the two always agree.
+ResumeGame() {
+    was := Gm.resume, Gm.resume := ""
+    Gm.start := StrSplit(was.start), Gm.first := was.first, Gm.my := was.my, Gm.flip := was.flip, Gm.fen := was.fen
+    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape
+    for m in StrSplit(was.moves, " ")
+        if (m != "")
+            Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m)
+    for x in StrSplit(was.log, ";")
+        if ((p := StrSplit(x, "|")).Length = 3)
+            Gm.log.Push([p[1], p[2], Number(p[3])])
+    if (!Gm.shape && !LoadLook()) {
+        SetupGame()
+        return false
+    }
+    Gm.games := was.games = "" ? 1 : Number(was.games)
+    Note("Carrying on after " Gm.moves.Length " moves: " BoardFen(Gm.board))
+    return was.played
 }
 
 Sha256(file) {

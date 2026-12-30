@@ -1,3 +1,3 @@
-3.1
-f64f829c63d1fe117599dbd42512b872dcceb7877ec7bb5163dd7ff2f57c7ded
-Trash talk, sounds, three new play styles, win streaks, and a replay of your last game with your best and worst moves.
+3.2
+7a0db41217d5a6ced01660fe5d0f9402d900c77af9b1e0320ecb8c91fa1661c6
+Updates now pop up while you play, and Yes swaps without losing your game.
