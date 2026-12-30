@@ -23,7 +23,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "3.5"
+ChessVer := "3.5.1"
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
 Brd := {x: Number(IniRead(Ini, "Board", "X", 0)), y: Number(IniRead(Ini, "Board", "Y", 0))
@@ -36,9 +36,16 @@ DragMoves := Number(IniRead(Ini, "Settings", "Drag", DragMoves))
 UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
 Learned := ""
-PlayStyles := ["Normal", "Aggressive", "Speedrun", "Rook army", "Knight army", "Troll", "Pacifist", "Random"]
-OldStyles := Map("Sacrifice", "Aggressive", "Checks", "Aggressive", "Pawn storm", "Aggressive", "King walk", "Troll")      ; what the ones from before 3.5 are part of now
-PlayStyle := StyleNow(IniRead(Ini, "Settings", "Style", "Normal"))
+PlayStyles := ["Normal", "Aggressive", "Troll", "Armies", "Special"]
+WinStyles := ["Normal", "Aggressive", "Troll", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist"]      ; wins are counted for these
+OldStyles := Map("Attack", "Aggressive", "Sacrifice", "Aggressive", "Checks", "Aggressive", "Pawn storm", "Aggressive", "King walk", "Troll", "Silly opening", "Troll")      ; what these count for
+PlayStyle := IniRead(Ini, "Settings", "Style", "Normal")
+; All but Normal come in kinds.
+StyleKinds := Map("Aggressive", ["Mix", "Attack", "Checks", "Sacrifice", "Pawn storm"], "Troll", ["Mix", "Silly opening", "King walk"], "Armies", ["Rook army", "Knight army", "Queen army", "Bishop army"], "Special", ["Speedrun", "Pacifist", "Random"])
+KindNow := Map()
+for name, kinds in StyleKinds
+    KindNow[name] := IniRead(Ini, "Settings", "Kind " name, StyleNow(PlayStyle) = name && PlayStyle != name ? PlayStyle : kinds[1])
+PlayStyle := StyleNow(PlayStyle)
 PlayMode := IniRead(Ini, "Settings", "Mode", "Auto")
 HintWins := [], DangerWins := [], BadgeWin := ""
 StreamOn := Number(IniRead(Ini, "Settings", "Stream", 1))     ; 1 = others can see the coloured squares on a screen share
@@ -558,7 +565,7 @@ PlayGame() {
                     Resync()
                 continue
             }
-            Note("I played " best (GameStyle() != "Normal" ? " (" GameStyle() ")" : "") (reply != "" ? ", they played " reply : ""))
+            Note("I played " best (GameStyle() != "Normal" ? " (" StyleName(GameStyle()) ")" : "") (reply != "" ? ", they played " reply : ""))
             Gm.board := next, Gm.moves.Push(best), Gm.last := best, Gm.played := true
             if (reply != "")                                    ; they answered before the animation ended
                 Gm.board := ApplyMove(Gm.board, reply), Gm.moves.Push(reply), Gm.last := reply
@@ -1257,9 +1264,19 @@ Diffs(a, b) {
 ; Stockfish scores every move, then the style picks one it likes that doesn't give the game away.
 StyleMove(ms, only, legal) {
     how := GameStyle()
-    if (how = "Rook army" || how = "Knight army")
-        return ArmyMove(ms, only, how = "Rook army" ? "r" : "n")
-    daft := how = "Troll" && Gm.fen = "" && Gm.moves.Length < 14
+    static armies := Map("Rook army", "r", "Knight army", "n", "Queen army", "q", "Bishop army", "b")
+    if armies.Has(how)
+        return ArmyMove(ms, only, armies[how])
+    early := Gm.fen = "" && Gm.moves.Length < 14, daft := how = "Troll" && early
+    if (how = "Silly opening" && !early)
+        return Eng.Best(ms, "", only)
+    if (how = "Checks") {
+        any := false
+        for m in legal
+            any := any || KingInCheck(ApplyMove(Gm.board, m), Gm.my = "w" ? "b" : "w")
+        if !any
+            return Eng.Best(ms, "", only)
+    }
     if (how = "Normal")
         return Eng.Best(ms, "", only)
     mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 400), only, how = "Speedrun" ? 8 : 80)       ; fewer moves, but further ahead
@@ -1283,6 +1300,25 @@ StyleMove(ms, only, legal) {
                     k := Letters(ApplyMove(Gm.board, x.m)) foe, times := seen.Has(k) ? seen[k] : 0, given := Gift(x.m, mine, foe)
                     if (times < 2 && drop <= (given >= 2 ? 170 : 90) && x.val >= -100)
                         like := Attacking(x.m, mine, foe) + Storm(x.m, mine, foe) * 0.5 + (given >= 2 ? 60 : 0) - drop - times * 80
+                case "Attack":
+                    if (drop <= 70 && x.val >= -150)
+                        like := Attacking(x.m, mine, foe) - drop
+                case "Sacrifice":
+                    given := Gift(x.m, mine, foe)
+                    if (given >= 2 && drop <= 250 && x.val >= -100)
+                        like := 1000 + given * 50 - drop
+                    else if (drop <= 70 && x.val >= -150)
+                        like := Attacking(x.m, mine, foe) - drop
+                case "Checks":
+                    if (drop <= 300 && x.val >= -150 && KingInCheck(ApplyMove(Gm.board, x.m), foe))
+                        like := x.val
+                case "Silly opening":
+                    if (drop <= 150 && x.val >= -130)
+                        like := Silly(x.m) * 40 - drop / 4 + Random(0, 40)
+                case "King walk", "Pawn storm":
+                    walk := how = "King walk", k := Letters(ApplyMove(Gm.board, x.m)) foe, times := seen.Has(k) ? seen[k] : 0
+                    if (times < 2 && (top.val >= 300 ? x.val >= 200 && drop <= 400 : drop <= (walk ? 170 : 100) && x.val >= -170))
+                        like := (walk ? (idle < 10 ? Stroll(x.m, mine) : 0) : Storm(x.m, mine, foe)) - drop * (top.val >= 300 ? 0.25 : walk ? 0.3 : 0.8) - times * 100
                 case "Troll":                                   ; a silly opening, then the king goes for a stroll
                     if daft {
                         if (drop <= 150 && x.val >= -130)
@@ -1301,7 +1337,7 @@ StyleMove(ms, only, legal) {
     return pick.m
 }
 
-; Rook or knight army: win first, then turn every pawn into one of those, and only then checkmate.
+; The armies: win first, then turn every pawn into one of those, and only then checkmate.
 ArmyMove(ms, only, want) {
     static worth := Map("p", 3, "n", 3, "b", 3, "r", 5, "q", 9, "k", 0)
     mine := Gm.my, foe := mine = "w" ? "b" : "w", lines := Eng.Lines(Max(ms, 500), only)
@@ -1380,7 +1416,7 @@ ArmyMove(ms, only, want) {
 
 ; The same for the pieces I'm collecting. An even swap still costs me one, so guarding only helps so much.
 ArmyRisk(board, mine, foe, want) {
-    static worth := Map("n", 3, "r", 5)
+    static worth := Map("n", 3, "b", 3, "r", 5, "q", 9)
     n := 0, p := mine = "w" ? StrUpper(want) : want, w := worth[want]
     for i, q in board
         if (q == p && (t := Cheapest(board, i - 1, foe)))
@@ -1464,7 +1500,7 @@ Behind(board, at, up, mine) {
     return false
 }
 
-; ---- the promotion menu: where the rook and the knight are
+; ---- the promotion menu: where the rook, the knight and the bishop are
 ; Every game lays it out its own way. What worked before is kept as [column of the pawn, x, y], measured in squares.
 PromoSpots(want := "r") {
     out := []
@@ -1510,12 +1546,12 @@ PromoSees(col, ms) {
 }
 
 PickPiece(to, want := "r") {
-    askKey := want = "r" ? "Ask" : "AskN", name := want = "r" ? "rook" : "knight"
+    askKey := want = "r" ? "Ask" : "Ask" StrUpper(want), name := want = "r" ? "rook" : want = "n" ? "knight" : "bishop"
     col := Gm.flip ? 7 - Mod(to, 8) : Mod(to, 8), sq := Brd.w / 8, spots := PromoSpots(want), at := PromoSpot(col, spots), ask := IniRead(Ini, "Promotion", askKey, 0)
     known := at != ""
     if (known || !spots.Length && !ask) {
         if !known
-            at := [col + 0.5, want = "r" ? 2.5 : 1.5]                              ; the usual order: queen, knight, rook, bishop
+            at := [col + 0.5, want = "r" ? 2.5 : want = "n" ? 1.5 : 3.5]                              ; the usual order: queen, knight, rook, bishop
         PromoClick(Round(Brd.x + at[1] * sq), Round(Brd.y + at[2] * sq))
         p := PromoSees(col, 2500)
         if (p = want)
@@ -2061,7 +2097,7 @@ PlayMove(m) {
         Settle(b[1], b[2])
         Click
     }
-    if (SubStr(m, 5) = "r" || SubStr(m, 5) = "n") {
+    if (StrLen(m) = 5 && SubStr(m, 5) != "q") {
         Sleep 350
         PickPiece(Sq(SubStr(m, 3, 2)), SubStr(m, 5))
     } else if (StrLen(m) = 5) {
@@ -2591,10 +2627,25 @@ UiInit() {
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", Ui.Hwnd, "uint", 34, "uint*", (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16), "uint", 4)
 }
 
+; The same for a popup: others see it too, unless it's so close to the board or a queue button that I'd read it as part of those.
+PopupSeen(g) {
+    if !IsObject(g)
+        return
+    try g.GetPos(&x, &y, &w, &h)
+    catch
+        return
+    m := Round(0.21 * Max(Brd.w, Brd.h)), open := StreamOn && (!Brd.w || x >= Brd.x + Brd.w + m || x + w <= Brd.x - m || y >= Brd.y + Brd.h + m || y + h <= Brd.y - m)
+    if QueueOn
+        for b in QBtns
+            open := open && (x > b.x + 50 || x + w < b.x - 50 || y > b.y + 28 || y + h < b.y - 28)
+    DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", open ? 0 : 0x11)
+}
+
 ; Lets others see the panel on a screen share, but only while it is well clear of the board: my own pictures of the
 ; board would have it in them too. Says whether that just changed.
 PanelSeen(*) {
     static was := ""
+    PopupSeen(Upd.win)
     if (!IsObject(Ui) || !Ui.HasProp("shown") || !Ui.shown)
         return false
     try WinGetPos &x, &y, &w, &h, Ui.Hwnd
@@ -2777,7 +2828,7 @@ GameEnded(res) {
     try {
         if (res = "Wins" && BigWin) {
             run := Number(IniRead(Ini, "Stats", "Streak", 0)), n := (Gm.moves.Length + (Gm.first = "w")) // 2
-            WinScreen((how != "Normal" ? how "  " Chr(0xB7) "  " : "") n " moves" (run > 1 ? "  " Chr(0xB7) "  " run " in a row" : ""))
+            WinScreen((how != "Normal" ? StyleName(how) "  " Chr(0xB7) "  " : "") n " moves" (run > 1 ? "  " Chr(0xB7) "  " run " in a row" : ""))
         }
         AwardCheck({start: Gm.start, first: Gm.first, my: Gm.my, fen: Gm.fen, moves: Gm.moves, res: res})
     } catch as e
@@ -2787,7 +2838,7 @@ KeepGame() {
     global LastG
     if (!Gm.played || !Gm.HasProp("start") || Gm.moves.Length < (Gm.result != "" ? 2 : 10))
         return
-    LastG := {start: Gm.start, first: Gm.first, my: Gm.my, flip: Gm.flip, fen: Gm.fen, moves: Gm.moves.Clone(), res: Gm.result, style: GameStyle(), vals: [], best: [], busy: false, slot: 0, at: A_Now}
+    LastG := {start: Gm.start, first: Gm.first, my: Gm.my, flip: Gm.flip, fen: Gm.fen, moves: Gm.moves.Clone(), res: Gm.result, style: StyleName(GameStyle()), vals: [], best: [], busy: false, slot: 0, at: A_Now}
     SaveGame(LastG)
     if (Gm.result = "" || Gm.quit)                              ; stopped by hand: looked at when you open it
         return
@@ -2907,7 +2958,7 @@ LastOpen(*) {
     W.list.OnEvent("Change", (c, *) => ReplayTo(c.Value - 1))
     W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText("x424 y282 w270", "WINS BY PLAY STYLE")
     W.SetFont("s9 Norm c" T.txt, "Segoe UI"), rows := 0
-    for name in PlayStyles {
+    for name in WinStyles {
         won := StyleCount(name, "Wins"), lost := StyleCount(name, "Losses"), drew := StyleCount(name, "Draws")
         if (won + lost + drew = 0)
             continue
@@ -2996,20 +3047,31 @@ ReplayMistake() {
 }
 
 ; ---------------------------------------------------------------- Pacifist, Speedrun and Random
-; The style this game is played in. Random picks another one for every game.
+; What this game is played in: a kind, or the style itself for a mix. Random picks another one for every game.
 GameStyle() {
-    static last := ""
-    if (PlayStyle != "Random")
-        return PlayStyle
+    static last := "", all := ["Aggressive", "Attack", "Checks", "Sacrifice", "Pawn storm", "Troll", "King walk", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist"]
+    kind := KindOf(PlayStyle)
+    if (kind != "Random")
+        return kind = "" || kind = "Mix" ? PlayStyle : kind
     while (Gm.roll = "") {
-        x := PlayStyles[Random(2, PlayStyles.Length)]
-        if (x != "Random" && x != last)
+        x := all[Random(1, all.Length)]
+        if (x != last)
             Gm.roll := last := x
     }
     return Gm.roll
 }
 
-StyleNow(name) => OldStyles.Has(name) ? OldStyles[name] : name
+; The kind of this style that's picked, "" for a style without kinds. How it's called on the screen. And in which style a kind is.
+KindOf(how) => StyleKinds.Has(how) ? KindNow[how] : ""
+StyleName(how) => OldStyles.Has(how) ? OldStyles[how] ": " how : how
+
+StyleNow(name) {
+    for style, kinds in StyleKinds
+        for k in kinds
+            if (k = name && k != "Mix")
+                return style
+    return name
+}
 
 ; Games with a style, counting the older ones that are part of it now.
 StyleCount(name, res) {
@@ -3129,7 +3191,7 @@ GameFacts(g) {
 
 AwardCheck(g) {
     f := GameFacts(g), won := g.res = "Wins", whole := g.fen = "", wins := Number(IniRead(Ini, "Stats", "Wins", 0)), run := Number(IniRead(Ini, "Stats", "Streak", 0)), kinds := 0
-    for name in PlayStyles
+    for name in WinStyles
         kinds += StyleCount(name, "Wins") > 0
     ok := Map("win1", won, "win10", won && wins >= 10, "win50", won && wins >= 50, "win100", won && wins >= 100, "run5", won && run >= 5, "run10", won && run >= 10
         , "fast", won && whole && f.moves <= 15, "long", won && f.moves >= 80, "rook4", f.r >= 4, "rook7", f.r >= 7, "knight5", f.n >= 5
@@ -3161,9 +3223,9 @@ AwardShow(got) {
     if (got.Length > rows)
         g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y{} w{} h18", H - 26, W - 36), "and " got.Length - rows " more")
     at := UpdateSpot(W, H, true)
-    DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", StreamOn && !QueueOn ? 0 : 0x11)
+    DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H))
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
     SetTimer () => Shut(g), -7000
     Shut(x) {
         try x.Destroy()
@@ -3475,7 +3537,7 @@ UpdateHeard(req) {
     UpdateAsk({v: Trim(l[1]), sum: Trim(l[2]), what: l.Length > 2 ? SubStr(Trim(l[3]), 1, 140) : ""})
 }
 
-; The popup. It never takes the keyboard, my pictures of the board don't show it, and it stays off the board.
+; The popup. It never takes the keyboard and it stays off the board.
 UpdateAsk(new) {
     T := Ui.T, W := 340, H := new.what = "" ? 128 : 170
     g := Upd.win := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Update")
@@ -3492,7 +3554,7 @@ UpdateAsk(new) {
     at := UpdateSpot(W, H)
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H))
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
     PlayFx("check")
 }
 
@@ -3612,7 +3674,7 @@ ResumeRun() {
 ResumeGame() {
     was := Gm.resume, Gm.resume := ""
     Gm.start := StrSplit(was.start), Gm.first := was.first, Gm.my := was.my, Gm.flip := was.flip, Gm.fen := was.fen
-    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape, Gm.roll := StyleNow(was.roll)
+    Gm.marks := Map(), Gm.bgSet := "", Gm.moves := [], Gm.log := [], Gm.board := Gm.start, Gm.shape := was.shape, Gm.roll := was.roll
     for m in StrSplit(was.moves, " ")
         if (m != "")
             Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m)
@@ -3673,11 +3735,35 @@ UiSettings(*) {
     d := S.AddDropDownList("w300 Choose" ls, lvN), d.OnEvent("Change", (c, *) => UiSet("Skill", levels[c.Value]))
 
     UiSetLabel(S, T, "PLAY STYLE")
-    says := ["Normal (just the best move)", "Aggressive (checks, attacks, sacrifices)", "Speedrun (mate as fast as it can)", "Rook army (every pawn a rook, then mate)", "Knight army (every pawn a knight, then mate)", "Troll (silly opening, then the king walks)", "Pacifist (takes as little as it can)", "Random (another style every game)"], st := 1
+    says := ["Normal (just the best move)", "Aggressive (checks, attacks, sacrifices)", "Troll (silly opening, then the king walks)", "Armies (turns every pawn into one piece)", "Special (speedrun, pacifist, random)"], st := 1
     for i, v in PlayStyles
         st := v = PlayStyle ? i : st
-    d := S.AddDropDownList("w300 Choose" st, says), d.OnEvent("Change", (c, *) => UiSet("Style", PlayStyles[c.Value]))
+    d := S.AddDropDownList("w300 Choose" st, says), d.OnEvent("Change", (c, *) => (UiSet("Style", PlayStyles[c.Value]), Kinds_()))
 
+    S.SetFont("s8 Bold c" T.dim, "Segoe UI"), kl := S.AddText("xm w300 y+16", "WHAT KIND"), S.SetFont("s10 Norm c000000")
+    kd := S.AddDropDownList("w300", ["-"]), kd.OnEvent("Change", (c, *) => UiSet("Kind", c.Value)), d.GetPos(, &dy), kd.GetPos(, &ky), open := true
+    Kinds_() {                                                  ; the kinds of the style that's picked. Without any it's gone, and the rest moves up
+        static more := Map("Mix", "Mix (a bit of everything)", "Attack", "Attack (goes for the king)", "Checks", "Checks (checks whenever it can)", "Sacrifice", "Sacrifice (gives pieces away)", "Pawn storm", "Pawn storm (pushes pawns at the king)", "Silly opening", "Silly opening (then plays for real)", "King walk", "King walk (the king goes for a stroll)"
+            , "Rook army", "Rook army (every pawn a rook, then mate)", "Knight army", "Knight army (every pawn a knight, then mate)", "Queen army", "Queen army (every pawn a queen, then mate)", "Bishop army", "Bishop army (every pawn a bishop, then mate)", "Speedrun", "Speedrun (mate as fast as it can)", "Pacifist", "Pacifist (takes as little as it can)", "Random", "Random (another one every game)")
+        has := StyleKinds.Has(PlayStyle)
+        if has {
+            kd.Delete(), at := 1
+            for i, k in StyleKinds[PlayStyle]
+                kd.Add([more[k]]), at := k = KindNow[PlayStyle] ? i : at
+            kd.Choose(at)
+        }
+        if (has = open)
+            return
+        open := has, by := (ky - dy) * (has ? 1 : -1), low := has ? dy : ky, kl.Visible := kd.Visible := has
+        for , c in S {
+            c.GetPos(, &y)
+            if (c != kd && c != kl && y > low)
+                c.Move(, y + by)
+        }
+        if DllCall("IsWindowVisible", "ptr", S.Hwnd)
+            S.GetPos(, , , &h), S.Move(, , , h + by)
+        WinRedraw(S.Hwnd)
+    }
     UiSetLabel(S, T, "MANUAL MODE")
     d := S.AddDropDownList("w300 Choose" (HintMode = 2 && !(Extras & 3) ? 4 : Max(1, [2, 1, 3][Max(1, Min(3, HintMode))])), ["Full help (moves, warnings, ratings)", "Small hint (which piece, F8 for where)", "Nothing until I press F8", "Only the moves"])
     d.OnEvent("Change", (c, *) => (UiSet("Hints", [2, 1, 3, 2][c.Value]), UiSet("Extras", [3, 3, 3, 0][c.Value])))
@@ -3708,6 +3794,7 @@ UiSettings(*) {
         WinGetPos &px, &py, , , Ui.Hwnd
         x := " x" Max(0, px - 360), y := " y" py
     }
+    Kinds_()
     S.Show("Hide AutoSize" x y), S.GetPos(&sx, &sy, &sw, &sh)
     Loop MonitorGetCount() {                                    ; keep DONE on the screen
         MonitorGetWorkArea(A_Index, &ml, &mt, &mr, &mb)
@@ -3750,6 +3837,10 @@ UiSet(key, val) {
             if (Gm.tip != "")
                 step := Gm.step, StartHint(Gm.tip), Gm.step := step, DrawHint()
         case "Style": PlayStyle := val, UiInfo()
+        case "Kind":
+            if !StyleKinds.Has(PlayStyle)
+                return
+            key := "Kind " PlayStyle, val := KindNow[PlayStyle] := StyleKinds[PlayStyle][val], UiInfo()
     }
     IniWrite val, Ini, "Settings", key
     if (key = "Theme") {
@@ -3985,7 +4076,7 @@ UiInfo() {
     if !IsObject(Ui)
         return
     you := Gm.board.Length ? "You: " (Gm.my = "w" ? "White" : "Black") "   " Chr(0xB7) "   Move " (Gm.moves.Length // 2 + 1) "   " Chr(0xB7) "   " : ""
-    Ui.info.Value := you (PlayStyle = "Random" && Gm.roll != "" ? "Random: " Gm.roll : PlayStyle != "Normal" ? PlayStyle " style" : Gm.engName != "" ? Gm.engName : "engine starts with the first game")
+    Ui.info.Value := you (KindOf(PlayStyle) = "Random" ? "Random" (Gm.roll != "" ? ": " Gm.roll : " style") : PlayStyle != "Normal" ? StyleName(GameStyle()) (OldStyles.Has(GameStyle()) ? "" : " style") : Gm.engName != "" ? Gm.engName : "engine starts with the first game")
 }
 ; ---------------------------------------------------------------- the engine (Stockfish)
 MakeEngine() {

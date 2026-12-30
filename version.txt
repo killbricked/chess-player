@@ -1,3 +1,3 @@
-3.5
-d59f00ab9ff31df203d31bb6447f6bc4a1cf96017bd74350058942fcdc975721
-Rook army protects its rooks and makes more of them, updates arrive faster, and there are fewer, better play styles and settings.
+3.5.1
+e0e4d597f6c203ecd2c0df26d75ce133cd82a69016cb553ad382814deded0c88
+Pick what kind of Aggressive, Troll, Armies or Special you want. New Queen army and Bishop army, and popups show on screen share.
