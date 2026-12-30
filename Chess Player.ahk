@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.6.2"
+ChessVer := "5.0"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -75,7 +75,7 @@ Themes := Map(
     "Lichess", {bg: "161512", card: "262421", line: "3A3835", txt: "DDDDDD", dim: "999999", acc: "3692E7", btn: "34322E", btnH: "44423D"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
 ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
-Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false, ahead: ""}
+Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false, ahead: "", noPre: false}
 Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
 Ui := ""
@@ -506,7 +506,7 @@ PlayGame() {
         played := ResumeGame()
     else
         Gm.roll := "", SetupGame(), Gm.clock := ""
-    GameStyle(), ClockNew(Gm.clock), Gm.clock := "", Gm.ahead := ""
+    GameStyle(), ClockNew(Gm.clock), Gm.clock := "", Gm.ahead := "", Gm.noPre := false
     Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := "", Gm.gain := 0
     UiBoard(), UiMoves(), UiInfo()
     Say((PlayMode = "Manual" ? "You are " : "Playing ") (Gm.my = "w" ? "white" : "black") ". F12 = stop")
@@ -1933,7 +1933,7 @@ WaitForOpponent(legal) {
         if Eng.Drain()
             UiShow(-Eng.score, Eng.mate, Eng.depth
                 , Eng.pv.Length >= 2 && !(PlayMode = "Manual" && HintMode != 2) ? Eng.pv[2] : "", Eng.pv.Length ? Eng.pv[1] : "")
-        if (PreOn && pre = "" && tries < 2 && Gm.shape && PlayMode != "Manual" && Eng.depth >= 12 && A_TickCount - began > 120 && Eng.pv.Length >= 2 && Eng.pv[2] != asked) {
+        if (PreOn && !Gm.noPre && pre = "" && tries < 2 && Gm.shape && PlayMode != "Manual" && Eng.depth >= 12 && A_TickCount - began > 120 && Eng.pv.Length >= 2 && Eng.pv[2] != asked) {
             asked := Eng.pv[2], m := PreMove(legal), tries += m != ""
             if (m != "" && Gm.running && PlayMode != "Manual" && Fits(ReadStable(), cur)) {
                 pre := m, shown := Look(ApplyMove(Gm.board, m)), seen := A_TickCount
@@ -1956,8 +1956,12 @@ WaitForOpponent(legal) {
                     saw := what, wait := A_TickCount
                 if (InStr(what, " ") && A_TickCount - wait > 150)
                     return StrSplit(what, " ")
-                if (what != "same" && !InStr(what, " ") && A_TickCount - wait > 700)       ; taken back by the site: just their move
+                if (what != "same" && !InStr(what, " ") && A_TickCount - wait > 700) {     ; taken back by the site: just their move
+                    after := Gm.moves.Clone(), after.Push(what), Eng.StopPonder(), Eng.Position(after, Gm.fen)
+                    if HasValue(Eng.Legal(), pre)               ; it could have been played and wasn't: no premoves on this site
+                        Gm.noPre := true, Note("The site ignored my premove, so no more of them this game")
                     return what
+                }
                 Sleep 40
                 continue
             }
@@ -2017,7 +2021,7 @@ WaitForOpponent(legal) {
                 Say("Can't match the board to a legal move - check the board mark (F11)")
         } else
             since := 0
-        Sleep PreOn && asked = "" ? 40 : 120
+        Sleep PreOn && !Gm.noPre && asked = "" ? 40 : 120
     }
     return ""
 }
