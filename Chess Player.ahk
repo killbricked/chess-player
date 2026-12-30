@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "4.3.1"
+ChessVer := "4.6"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -59,6 +59,7 @@ Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 or 3 = trash ta
 LastG := "", GameWin := "", ProWin := "", GamesIni := A_ScriptDir "\Chess Games.ini", MomIni := A_ScriptDir "\Chess Moments.ini"
 BigWin := Number(IniRead(Ini, "Settings", "BigWin", 1))     ; the big CHECKMATE on the screen
 StuckMins := Number(IniRead(Ini, "Settings", "StuckMins", StuckMins))      ; how long the auto queue waits
+PreOn := Number(IniRead(Ini, "Settings", "Premove", 1))      ; 1 = plays obvious moves before it's its turn
 ClockMins := Number(IniRead(Ini, "Settings", "Clock", 0))     ; the chess clock: minutes for the whole game, 0 = off
 Ck := {on: ClockMins > 0, left: ClockMins * 60000, at: 0, gave: 0, lag: 800}
 BoardLook := IniRead(Ini, "Settings", "BoardLook", "Theme"), PieceLook := IniRead(Ini, "Settings", "PieceLook", "Classic")      ; how I draw the boards and pieces
@@ -74,7 +75,7 @@ Themes := Map(
     "Lichess", {bg: "161512", card: "262421", line: "3A3835", txt: "DDDDDD", dim: "999999", acc: "3692E7", btn: "34322E", btnH: "44423D"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
 ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
-Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false}
+Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false, ahead: ""}
 Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
 Ui := ""
@@ -505,7 +506,7 @@ PlayGame() {
         played := ResumeGame()
     else
         Gm.roll := "", SetupGame(), Gm.clock := ""
-    GameStyle(), ClockNew(Gm.clock), Gm.clock := ""
+    GameStyle(), ClockNew(Gm.clock), Gm.clock := "", Gm.ahead := ""
     Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := "", Gm.gain := 0
     UiBoard(), UiMoves(), UiInfo()
     Say((PlayMode = "Manual" ? "You are " : "Playing ") (Gm.my = "w" ? "white" : "black") ". F12 = stop")
@@ -535,11 +536,14 @@ PlayGame() {
                 }
             }
             if (legal.Length = 1) {
-                best := legal[1]
+                best := legal[1], Gm.ahead := ""
                 Say("Only one legal move")
                 Sleep 150
             } else {
-                best := StyleMove(ClockThink(Random(Min(ThinkMin, ThinkMax), Max(ThinkMin, ThinkMax))), Trim(allowed), legal)
+                full := Random(Min(ThinkMin, ThinkMax), Max(ThinkMin, ThinkMax)), quick := QuickNow(), a := Gm.ahead, Gm.ahead := ""
+                best := StyleMove(ClockThink(quick ? Min(full, 150) : full), Trim(allowed), legal)
+                if (quick && IsObject(a) && full > 150 && best != "" && GameStyle() = "Normal" && !Eng.mate && !a.mate && Eng.score < a.score - 80)
+                    best := StyleMove(ClockThink(full), Trim(allowed), legal)       ; not as good as it looked: take the time after all
                 if (best != "")
                     logged := true, Gm.log.Push([key, best, Eng.mate ? (Eng.score > 0 ? 10000 : -10000) : Eng.score])
                 quiet := PlayMode = "Manual" && HintMode != 2   ; don't give the move away
@@ -632,6 +636,7 @@ PlayGame() {
             Eng.Ponder()
             try m := WaitForOpponent(legal)
             finally Eng.StopPonder()
+            Gm.ahead := Eng.pv.Length ? {m: Eng.pv[1], depth: Eng.depth, score: -Eng.score, mate: Eng.mate} : ""
             if (!IsObject(m) && m = "")
                 return
             if (!IsObject(m) && m = "resync") {
@@ -639,6 +644,8 @@ PlayGame() {
                 continue
             }
             did := IsObject(m) ? m : [m]
+            if (IsObject(Gm.ahead) && !(did.Length = 1 && did[1] = Gm.ahead.m && Gm.ahead.depth >= 16))
+                Gm.ahead := ""                                  ; not the move I was ready for
             Note("They played " did[1] (did.Length > 1 ? ", you played " did[2] : ""))
             for m in did
                 Gm.board := ApplyMove(Gm.board, m), Gm.moves.Push(m), Gm.last := m
@@ -747,7 +754,7 @@ StartFrom(board, flip) {
 
 ; Lost track: read the whole board again and carry on from there.
 Resync() {
-    ClockStop()
+    ClockStop(), Gm.ahead := ""
     Note("Lost track. I had " BoardFen(Gm.board) " and saw " ReadPieces() " " Gm.why)
     SavePicture("lost track"), Say("Lost track - reading the board again...")
     was := 0, now := 0
@@ -1394,6 +1401,33 @@ StyleMove(ms, only, legal) {
     return m
 }
 
+; Below Max it plays weaker, but it doesn't just leave a piece hanging: then it picks again from the moves that don't.
+SafeBest(ms, only, legal) {
+    if (SkillLevel >= 20)
+        return Eng.Best(ms, "", only)
+    m := Eng.Best(Round(ms * 0.6), "", only)
+    if (m = "" || Eng.mate || GivesAway(m) < 2)
+        return m
+    ok := ""
+    for x in only != "" ? StrSplit(only, " ") : legal
+        if (GivesAway(x) < 2)
+            ok .= " " x
+    return ok = "" ? m : Eng.Best(Max(50, Round(ms * 0.4)), "", Trim(ok))
+}
+; What they can win right after this move, in pawns, less what the move takes. A knight for a knight is 0.
+GivesAway(m) {
+    static worth := Map("p", 1, "n", 3, "b", 3, "r", 5, "q", 9)
+    mine := Gm.my, foe := mine = "w" ? "b" : "w", got := StrLower(Gm.board[Sq(SubStr(m, 3, 2)) + 1]), b := ApplyMove(Gm.board, m), most := 0
+    for i, p in b {
+        k := StrLower(p)
+        if (!worth.Has(k) || !!IsUpper(p) != (mine = "w") || worth[k] <= most || !(taker := Cheapest(b, i - 1, foe)))
+            continue
+        after := b.Clone(), after[i] := foe = "w" ? "P" : "p"
+        most := Max(most, worth[k] - (Cheapest(after, i - 1, mine) ? taker : 0))
+    }
+    return most - (worth.Has(got) ? worth[got] : 0)
+}
+
 StyleThink(ms, only, legal) {
     static ahead := 0
     how := GameStyle()
@@ -1411,13 +1445,20 @@ StyleThink(ms, only, legal) {
             return Eng.Best(ms, "", only)
     }
     if (how = "Normal")
-        return Eng.Best(ms, "", only)
+        return SafeBest(ms, only, legal)
     mine := Gm.my, foe := mine = "w" ? "b" : "w", twice := how = "Speedrun" && ahead && Gm.moves.Length = ahead + 2      ; Speedrun, winning since last move: part of the time is for finding the mate
     lines := Eng.Lines(Max(Round(ms * (twice ? 0.4 : 1)), 250), only, how = "Speedrun" ? 8 : 80)       ; fewer moves, but further ahead
     if (twice && lines.Length && lines[1].val < 350)            ; not winning any more: the rest of the time goes here
         twice := false, lines := Eng.Lines(Round(ms * 0.6), only, 8)
     if !lines.Length
         return Eng.Best(ms, "", only)
+    if (how = "Speedrun" && SkillLevel < 20) {
+        keep := []
+        for x in lines
+            if (A_Index = 1 || lines[1].val - x.val < 100 || GivesAway(x.m) < 2)
+                keep.Push(x)
+        lines := keep
+    }
     top := lines[1]
     for x in lines {
         x.val += SkillLevel < 20 && Abs(x.val) < 90000 ? Random(0, (20 - SkillLevel) * 12) : 0     ; weaker levels misjudge
@@ -1830,13 +1871,101 @@ WaitForGrid(target, ms) {
     return false
 }
 
+; ---- premoves: a move that is right whatever they do, or that the site takes back by itself
+; Either they have one move only, or it takes back on a square: my own piece stands there (or a pawn takes there), so it
+; only goes through when they land on that square. Every way they can do that is looked at first.
+PreMove(legal) {
+    static fine := Map("Normal", 1, "Aggressive", 1, "Attack", 1, "Checks", 1, "Sacrifice", 1, "Pawn storm", 1, "Speedrun", 1), worth := Map("p", 1, "n", 3, "b", 3, "r", 5, "q", 9, "k", 99)
+    if (!fine.Has(GameStyle()) || Eng.pv.Length < 2)
+        return ""
+    r := Eng.pv[1], m := PreFits(r, Eng.pv[2], legal, &these), good := false, Eng.StopPonder()
+    if !m {                                                     ; a trade they could make: the most valuable piece first
+        r := "", top := 0
+        for x in legal {
+            a := StrLower(Gm.board[Sq(SubStr(x, 1, 2)) + 1]), b := StrLower(Gm.board[Sq(SubStr(x, 3, 2)) + 1])
+            if (b != "." && StrLen(x) = 4 && worth[a] <= worth[b] && worth[b] > top)
+                r := x, top := worth[b]
+        }
+        if (r != "")
+            after := Gm.moves.Clone(), after.Push(r), Eng.Position(after, Gm.fen), y := Eng.Rate(60).m, m := SubStr(y, 3, 2) = SubStr(r, 3, 2) ? PreFits(r, y, legal, &these) : ""
+    }
+    if m
+        for x in these {
+            after := Gm.moves.Clone(), after.Push(x), Eng.Position(after, Gm.fen)
+            if !HasValue(Eng.Legal(), m)                        ; the site takes it back
+                continue
+            good := !(LearnOn && HasValue(LearnedMoves(BoardFen(ApplyMove(Gm.board, x)) " " Gm.my), m))
+            if good
+                best := Eng.Rate(80).val, mine := Eng.Rate(80, m).val, good := Min(best, 2000) - Min(mine, 2000) <= 40
+            if !good
+                break
+        }
+    Eng.Position(Gm.moves, Gm.fen), Eng.Ponder()
+    return good ? m : ""
+}
+; Can m wait for r? these: all they can play that lets it go through.
+PreFits(r, m, legal, &these) {
+    these := []
+    if (StrLen(m) != 4)
+        return ""
+    from := Sq(SubStr(m, 1, 2)), to := Sq(SubStr(m, 3, 2)), p := Gm.board[from + 1], own := Gm.board[to + 1]
+    IsMine(x) => x != "." && !!IsUpper(x) = (Gm.my = "w")
+    if (!IsMine(p) || p = "k" && Abs(Mod(from, 8) - Mod(to, 8)) = 2)
+        return ""
+    takes := p = "p" && Mod(from, 8) != Mod(to, 8)
+    if (legal.Length = 1)
+        these.Push(legal[1])
+    else if !(IsMine(own) || takes)
+        return ""
+    else
+        for x in legal {
+            a := Sq(SubStr(x, 1, 2)), b := Sq(SubStr(x, 3, 2))
+            if (b = to || takes && Gm.board[a + 1] = "p" && Abs(a - b) = 16 && (a + b) // 2 = to)       ; the second: en passant
+                these.Push(x)
+        }
+    return HasValue(these, r) && these.Length <= 4 ? m : ""
+}
+
 WaitForOpponent(legal) {
     cur := Look(Gm.board), since := 0, blocked := 0, hidden := 0, was := "", wasAt := 0, tried := "", noted := A_TickCount
+    pre := "", shown := "", tries := 0, asked := "", began := A_TickCount, seen := A_TickCount, wait := 0, saw := ""
     while Gm.running {
         if Eng.Drain()
             UiShow(-Eng.score, Eng.mate, Eng.depth
                 , Eng.pv.Length >= 2 && !(PlayMode = "Manual" && HintMode != 2) ? Eng.pv[2] : "", Eng.pv.Length ? Eng.pv[1] : "")
+        if (PreOn && pre = "" && tries < 2 && Gm.shape && PlayMode != "Manual" && Eng.depth >= 12 && A_TickCount - began > 120 && Eng.pv.Length >= 2 && Eng.pv[2] != asked) {
+            asked := Eng.pv[2], m := PreMove(legal), tries += m != ""
+            if (m != "" && Gm.running && PlayMode != "Manual" && Fits(ReadStable(), cur)) {
+                pre := m, shown := Look(ApplyMove(Gm.board, m)), seen := A_TickCount
+                Note("Premove " m), Say("Premove: " UiMoveText(m)), PlayMove(m)
+            }
+        }
         gr := Held() ? "" : ReadStable()
+        if (pre != "" && gr != "") {                            ; the board shows it as played already, or only paints the squares
+            least := Min(Miss(gr, shown), Miss(gr, cur)), what := least < 99 ? "same" : ""
+            for x in legal {
+                one := ApplyMove(Gm.board, x), n := Miss(gr, Look(one))
+                if (n < least)
+                    least := n, what := x
+                if (Gm.board[Sq(SubStr(pre, 1, 2)) + 1] == one[Sq(SubStr(pre, 1, 2)) + 1] && (n := Miss(gr, Look(ApplyMove(one, pre)))) < least)
+                    least := n, what := x " " pre               ; they moved and mine went in right after
+            }
+            if (what != "") {
+                seen := A_TickCount
+                if (what != saw)
+                    saw := what, wait := A_TickCount
+                if (InStr(what, " ") && A_TickCount - wait > 150)
+                    return StrSplit(what, " ")
+                if (what != "same" && !InStr(what, " ") && A_TickCount - wait > 700)       ; taken back by the site: just their move
+                    return what
+                Sleep 40
+                continue
+            }
+        }
+        if (pre != "" && A_TickCount - seen < 2500) {
+            Sleep 40
+            continue
+        }
         if Held() {
             since := 0, blocked := 0, hidden := 0
             Sleep 60
@@ -1888,7 +2017,7 @@ WaitForOpponent(legal) {
                 Say("Can't match the board to a legal move - check the board mark (F11)")
         } else
             since := 0
-        Sleep 120
+        Sleep PreOn && asked = "" ? 40 : 120
     }
     return ""
 }
@@ -2731,7 +2860,7 @@ UiInit() {
     if Locked()
         LoginOpen()
     UiStatus(Brd.w ? "Ready. Press " T.go " when a bot game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
-    OnMessage(0x201, UiDrag), OnMessage(0x200, UiHover), OnMessage(0x3, PanelMoved)
+    OnMessage(0x201, UiDrag), OnMessage(0x200, UiHover), OnMessage(0x204, DrawStart), OnMessage(0x201, DrawClear), OnMessage(0x3, PanelMoved)
 
     Ui.Show(Format("Hide w{} h{}", Round(1100 * z), Round(720 * z))), WinGetPos(, , &ww, &wh, Ui.Hwnd)
     px := IniRead(Ini, "Panel", "BigX", ""), py := IniRead(Ini, "Panel", "BigY", "")
@@ -2905,7 +3034,7 @@ GameplayPage() {
         ls := Abs(SkillLevel - v) < Abs(SkillLevel - levels[ls]) ? i : ls
     RowMake(W, 84, "Strength", "About this Elo. Max never goes easy.", 54), Chips(W, X, 93, WW, 36, ["800", "1000", "1500", "2000", "Max"], ls, (i) => UiSet("Skill", levels[i]))
 
-    RowMake(W, 144, "Think time", "Every move takes something in between.", 54), says := []
+    RowMake(W, 144, "Think time", "In between these. Common moves go faster.", 54), says := []
     for i, key in ["ThinkMin", "ThinkMax"] {
         at := X + (i - 1) * 256, W.SetFont("s15 Bold c" T.txt, "Segoe UI")
         UiBtn(W, at, 153, 44, 36, Chr(0x2212), Step_.Bind(key, -1), T.btn, T.btnH), UiBtn(W, at + 184, 153, 44, 36, "+", Step_.Bind(key, 1), T.btn, T.btnH)
@@ -2917,7 +3046,7 @@ GameplayPage() {
     RowMake(W, 264, "Who moves", "F10 swaps this while you play.", 54), Chips(W, X, 273, WW, 36, ["It plays for me", "I play, it helps"], PlayMode = "Manual" ? 2 : 1, (i) => SetMode(i = 2 ? "Manual" : "Auto"))
     RowMake(W, 324, "Help when you play", "F8 shows more of a hint.", 54), Chips(W, X, 333, WW, 36, ["Everything", "Only moves", "Small hint", "Wait for F8"], HintMode = 2 ? (Extras & 3 ? 1 : 2) : HintMode = 1 ? 3 : 4, (i) => (UiSet("Hints", [2, 2, 1, 3][i]), UiSet("Extras", [3, 0, 3, 3][i])))
     RowMake(W, 384, "Mouse speed", "How fast it moves to a piece.", 54), Chips(W, X, 393, WW, 36, ["Instant", "Fast", "Normal", "Slow"], MouseSpeed + 1, (i) => UiSet("MouseSpeed", i - 1))
-    RowMake(W, 444, "Move pieces by", "Pick what works on your site.", 54), Chips(W, X, 453, WW, 36, ["Clicking", "Dragging"], DragMoves ? 2 : 1, (i) => UiSet("Drag", i = 2))
+    RowMake(W, 444, "Move pieces by", "Pick what works on your site.", 54), Chips(W, X, 453, 314, 36, ["Clicking", "Dragging"], DragMoves ? 2 : 1, (i) => UiSet("Drag", i = 2)), pre := UiBtn(W, X + 322, 453, 162, 36, "PREMOVES", (*) => (UiSet("Premove", PreOn ? 0 : 1), UiLit(pre, PreOn)), T.btn, T.btnH), UiLit(pre, PreOn)
     RowMake(W, 504, "Learn from losses", "Won't lose the same way twice.", 54), Chips(W, X, 513, WW, 36, ["On", "Off"], LearnOn ? 1 : 2, (i) => UiSet("Learn", i = 1 ? 1 : 0))
     n := QBtns.Length, RowMake(W, 564, "Auto queue", n ? n " button" (n = 1 ? "" : "s") " saved. F9 adds one." : "Hover the Rematch button, press F9.", 54)
     Chips(W, X, 573, 314, 36, ["On", "Off"], QueueOn ? 1 : 2, (i) => (i = 1) != !!QueueOn ? QueueToggle() : 0)
@@ -3404,7 +3533,7 @@ LastOpen(*) {
     } else
         W.SetFont("s15 Bold c" T.txt), W.AddText("x22 y14 w384 h30", IsObject(g) && g.HasProp("moment") ? Chr(0x2605) " " g.what : "Your games"), W.SetFont("s9 Norm c" T.dim)
     W.AddText("x22 y48 w384", !IsObject(g) ? "Play one, then come back here." : (g.HasProp("guest") ? g.guest (g.res = "Wins" ? " won" : g.res = "Losses" ? " lost" : " drew") : g.res = "Wins" ? "You won" : g.res = "Losses" ? "You lost" : g.res = "Draws" ? "Draw" : "Stopped early") "  " Chr(0xB7) (g.HasProp("guest") ? "  was " : "  you were ") (g.my = "w" ? "white" : "black") "  " Chr(0xB7) "  " g.style (g.fen != "" ? "  " Chr(0xB7) "  from the middle on" : ""))
-    W.pic := W.AddPicture("x22 y72 w384 h384")
+    W.pic := W.AddPicture("x22 y72 w384 h384"), W.draw := Map(), W.drag := ""
     W.SetFont("s10 Norm c" T.txt), W.say := W.AddText("x22 y466 w384 h40", "")
     W.SetFont("s10 Bold c" T.txt)
     for i, b in [["START", 52, (*) => ReplayTo(0)], [Chr(0x25C0), 52, (*) => ReplayTo(W.at - 1)], [Chr(0x25B6), 52, (*) => ReplayTo(W.at + 1)], ["END", 52, (*) => ReplayTo(999)], ["NEXT MISTAKE", 144, (*) => ReplayMistake()]] {
@@ -3477,7 +3606,7 @@ ReplayTo(k) {
     W := GameWin, g := LastG, k := Max(0, Min(g.moves.Length, k)), W.at := k, b := g.start
     Loop k
         b := ApplyMove(b, g.moves[A_Index])
-    opt := {hi: Map(), arrows: []}, txt := "The start. Use the arrow keys or click a move."
+    opt := {hi: Map(), arrows: []}, txt := "The start. Use the arrow keys or click a move. Hold right click and drag on the board to draw arrows."
     if k {
         m := g.moves[k], opt.hi[Sq(SubStr(m, 1, 2))] := 0x90F5F682, opt.hi[Sq(SubStr(m, 3, 2))] := 0x90F5F682
         txt := (Mod(k, 2) = (g.first = g.my) ? "You" : "Bot") ": " UiMoveText(m)
@@ -3487,8 +3616,70 @@ ReplayTo(k) {
                 txt .= ". Better was " UiMoveText(g.best[k]), opt.arrows.Push([g.best[k], 0xC081B64C])
         }
     }
-    BoardPic(W.pic, b, g.flip, 48, W.T, opt)
-    W.say.Value := txt, W.list.Choose(k + 1)
+    W.now := {b: b, opt: opt}, DrawShow(), W.say.Value := txt, W.list.Choose(k + 1)
+}
+
+; ---- your own arrows: right click and drag. The same one again takes it away, a left click clears that position.
+DrawShow() {
+    W := GameWin, o := W.now.opt, all := []
+    for a in o.arrows
+        all.Push(a)
+    if W.draw.Has(W.at)
+        for m in W.draw[W.at]
+            all.Push([m, 0xD0FFAA00])
+    if (IsObject(W.drag) && W.drag.to != "" && W.drag.to != W.drag.from)
+        all.Push([W.drag.from W.drag.to, 0x90FFAA00])
+    BoardPic(W.pic, W.now.b, LastG.flip, 48, W.T, {hi: o.hi, arrows: all})
+}
+DrawReady() => IsObject(Ui) && Ui.page = "games" && GameOpen() && IsObject(LastG) && GameWin.HasProp("now")
+; The square under the mouse, "" when it isn't on that board.
+DrawAt() {
+    pt := Buffer(8), DllCall("GetCursorPos", "ptr", pt), r := Buffer(16), DllCall("GetWindowRect", "ptr", GameWin.pic.Hwnd, "ptr", r)
+    l := NumGet(r, 0, "int"), u := NumGet(r, 4, "int"), size := (NumGet(r, 8, "int") - l) / 8
+    return DrawSquare((NumGet(pt, 0, "int") - l) / size, (NumGet(pt, 4, "int") - u) / size)
+}
+DrawSquare(x, y) {
+    x := Floor(x), y := Floor(y)
+    return x < 0 || y < 0 || x > 7 || y > 7 ? "" : Chr(97 + (LastG.flip ? 7 - x : x)) (LastG.flip ? y + 1 : 8 - y)
+}
+DrawStart(*) {
+    if (!DrawReady() || (at := DrawAt()) = "")
+        return
+    GameWin.drag := {from: at, to: "", k: GameWin.at}, SetTimer(DrawStep, 30)
+    return 0
+}
+DrawStep() {
+    if (!DrawReady() || !IsObject(d := GameWin.drag) || d.k != GameWin.at) {
+        SetTimer DrawStep, 0
+        if DrawReady()
+            GameWin.drag := ""
+        return
+    }
+    at := DrawAt()
+    if !GetKeyState("RButton") {
+        SetTimer(DrawStep, 0), GameWin.drag := "", DrawPut(d.from, at)
+        return
+    }
+    if (at != d.to)
+        d.to := at, DrawShow()
+}
+DrawPut(from, to) {
+    W := GameWin
+    if (to != "" && to != from) {
+        if !W.draw.Has(W.at)
+            W.draw[W.at] := []
+        for i, m in W.draw[W.at]
+            if (m = from to) {
+                W.draw[W.at].RemoveAt(i)
+                return DrawShow()
+            }
+        W.draw[W.at].Push(from to)
+    }
+    DrawShow()
+}
+DrawClear(*) {
+    if (DrawReady() && GameWin.draw.Has(GameWin.at) && DrawAt() != "")
+        GameWin.draw.Delete(GameWin.at), DrawShow()
 }
 
 ReplayMistake() {
@@ -3907,11 +4098,11 @@ ClockShow() {
 
 ; ---------------------------------------------------------------- openings
 ; Kept in "Chess Games.ini": won|lost|drew as white, then the same as black.
-OpeningBook() {
-    static book := ""
+OpeningBook(way := false) {
+    static book := "", spots := Map()
     if IsObject(book)
-        return book
-    book := Map(), book.CaseSense := "On"
+        return way ? spots : book
+    book := Map(), book.CaseSense := "On", spots.CaseSense := "On", spots[Together(StartBoard(), "") 0] := 1
     for line in StrSplit("
     (
 King's Pawn|e2e4
@@ -4019,10 +4210,19 @@ King's Indian Attack|g1f3 d7d5 g2g3
     )", "`n", " `t`r") {
         p := StrSplit(line, "|"), b := StartBoard(), n := 0
         for m in StrSplit(p[2], " ")
-            b := ApplyMove(b, m), n++
+            b := ApplyMove(b, m), n++, spots[Together(b, "") Mod(n, 2)] := 1
         book[Together(b, "") Mod(n, 2)] := p[1]
     }
-    return book
+    return way ? spots : book
+}
+; A quick answer is enough: a well known opening spot, or they did what I was already thinking about.
+QuickNow() {
+    if (PlayMode = "Manual")
+        return false
+    if IsObject(Gm.ahead)
+        return true
+    n := Gm.moves.Length
+    return Gm.fen = "" && Gm.first = "w" && n < 24 && OpeningBook(true).Has(Together(Gm.board, "") Mod(n, 2))
 }
 
 ; The last known position in the first 12 moves gives the name, so another order of moves is fine too.
@@ -5711,7 +5911,7 @@ Sha256(file) {
 ; ---------------------------------------------------------------- settings window
 
 UiSet(key, val) {
-    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize, StuckMins, ClockMins
+    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize, StuckMins, ClockMins, PreOn
     switch key {
         case "BoardLook", "PieceLook":
             key = "BoardLook" ? (BoardLook := val) : (PieceLook := val), UiBoard()
@@ -5731,6 +5931,7 @@ UiSet(key, val) {
         case "Fun": Fun := val
         case "BigWin": BigWin := val
         case "StuckMins": StuckMins := val
+        case "Premove": PreOn := val
         case "Clock":
             ClockMins := val, Ui.mini.h := Round((val ? 196 : 168) * Ui.mini.z)
             if !Gm.loop

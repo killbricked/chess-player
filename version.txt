@@ -1,3 +1,3 @@
-4.3.1
-661f5ff1dbf9bff9a1ca5c09f9ab6a5c296e54aa7ad11129c20e842c7e669f23
-New: a chess clock (Gameplay page) and an Openings page that shows what you win and lose with. The window also shows on screen share when no game is running.
+4.6
+ce60b6bd5fff1347d882d80a762583baaebf5c26d7b2f957e9d2402ff16c1dd9
+New: faster replies, premoves when it's obvious (Gameplay page, PREMOVES), draw arrows on the Games board with right click, and the Elo levels leave fewer pieces hanging.
