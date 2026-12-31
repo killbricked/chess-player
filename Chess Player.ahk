@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.5"
+ChessVer := "5.5.1"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -2988,7 +2988,7 @@ class Skin {
             return ""
         if (IsObject(g.back) && !g.dirty && g.back.w = w && g.back.h = h)
             return g.back
-        Skin.Free(g.back), b := g.back := Skin.Sheet(w, h), g.dirty := false, GBegin0()
+        b := Skin.Sheet(w, h), GBegin0()                        ; only counts once it's finished
         if (g.HasProp("paged") && IsObject(Skin.big))
             DllCall("BitBlt", "ptr", b.dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", Skin.big.dc, "int", g.ox, "int", g.oy, "uint", 0xCC0020)
         gr := Skin.Pen(b.dc), DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", g.z, "float", g.z, "int", 0)
@@ -2999,7 +2999,7 @@ class Skin {
         DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", 0, "float", g.dy, "int", 0)
         for fn in g.deco
             fn(gr)
-        DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("GdiFlush"), b.br := DllCall("CreatePatternBrush", "ptr", b.bm, "ptr")
+        DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("GdiFlush"), b.br := DllCall("CreatePatternBrush", "ptr", b.bm, "ptr"), Skin.Free(g.back), g.back := b, g.dirty := false
         return b
     }
     ; The colours AHK gave this control: [text, behind].
@@ -3072,13 +3072,30 @@ class Skin {
     }
 }
 SkinProc(win, msg, wp, lp, id, data) {
+    if !(msg = 0x2B || msg = 0x14 || msg = 0x138 || msg = 0x82)
+        return DllCall("comctl32\DefSubclassProc", "ptr", win, "uint", msg, "ptr", wp, "ptr", lp, "ptr")
+    was := A_IsCritical, Critical(-1)                           ; nothing gets in between while it draws
+    try
+        return SkinDo(win, msg, wp, lp)
+    finally
+        Critical(was)
+}
+SkinDo(win, msg, wp, lp) {
     try switch msg {
         case 0x2B:
             if Skin.Item(win, lp)
                 return 1
         case 0x14:
-            if (Skin.win.Has(win) && IsObject(b := Skin.Back(Skin.win[win])))
-                return DllCall("BitBlt", "ptr", wp, "int", 0, "int", 0, "int", b.w, "int", b.h, "ptr", b.dc, "int", 0, "int", 0, "uint", 0xCC0020)
+            if (Skin.win.Has(win) && IsObject(b := Skin.Back(Skin.win[win]))) {
+                old := DllCall("SaveDC", "ptr", wp), rc := Buffer(16), c := DllCall("GetWindow", "ptr", win, "uint", 5, "ptr")
+                while c {                                       ; around the buttons, never over them
+                    if DllCall("IsWindowVisible", "ptr", c)
+                        DllCall("GetWindowRect", "ptr", c, "ptr", rc), DllCall("MapWindowPoints", "ptr", 0, "ptr", win, "ptr", rc, "uint", 2), DllCall("ExcludeClipRect", "ptr", wp, "int", NumGet(rc, 0, "int"), "int", NumGet(rc, 4, "int"), "int", NumGet(rc, 8, "int"), "int", NumGet(rc, 12, "int"))
+                    c := DllCall("GetWindow", "ptr", c, "uint", 2, "ptr")
+                }
+                DllCall("BitBlt", "ptr", wp, "int", 0, "int", 0, "int", b.w, "int", b.h, "ptr", b.dc, "int", 0, "int", 0, "uint", 0xCC0020), DllCall("RestoreDC", "ptr", wp, "int", old)
+                return 1
+            }
         case 0x138:
             g := Skin.win[win], c := Skin.Cols(win, wp, lp)
             if ((c[3] || c[2] = Skin.Num(g.BackColor)) && IsObject(b := Skin.Back(g))) {
