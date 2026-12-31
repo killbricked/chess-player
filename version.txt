@@ -1,3 +1,3 @@
-5.2
-9fbf193ab994e5830b0ed7eb67bb8cc16be8129737160853dc66845a5e858686
-Manual mode now draws a green arrow on the real board, from the piece to where it should go. For games against bots.
+5.3
+1ee2bf5bf7191251436caa08b4a38d68ae02cca84bd5b3fa1a20d99cbe201b5e
+Announcements: news from the owner now pops up in Chess Player, never in the middle of a game.

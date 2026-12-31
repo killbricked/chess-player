@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.2"
+ChessVer := "5.3"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -82,8 +82,8 @@ Ui := ""
 OnExit(ChessExit)
 try ProfileStart()
 BoardAt := "https://script.google.com/macros/s/AKfycbwNJqc6yJz0B8BWfV-rHVwY4YUB3cmKEHdVaeNDZfYXv3AO7hE5GsNcF_hggCMleNaU/exec"      ; the live leaderboard
-Net := {key: IniRead(Ini, "Online", "Key", ""), state: IniRead(Ini, "Online", "State", ""), list: [], wait: [], queue: [], asked: Map(), open: true, owner: IniRead(Ini, "Online", "Owner", "0") = "1", req: "", win: "", bad: "", user: IniRead(Ini, "Online", "User", ""), id: "", feed: [], info: Map(), seen: Map(), inv: [], likes: "", view: "board", codes: false, heard: 0, looked: 0, pushed: 0, playing: false}
-PerWin := "", LogWin := "", EdWin := ""
+Net := {key: IniRead(Ini, "Online", "Key", ""), state: IniRead(Ini, "Online", "State", ""), list: [], wait: [], queue: [], asked: Map(), open: true, owner: IniRead(Ini, "Online", "Owner", "0") = "1", req: "", win: "", bad: "", user: IniRead(Ini, "Online", "User", ""), id: "", feed: [], info: Map(), seen: Map(), inv: [], likes: "", view: "board", codes: false, heard: 0, looked: 0, pushed: 0, playing: false, tell: "", outs: []}
+PerWin := "", LogWin := "", EdWin := "", AdmWin := ""
 UiInit()
 SetTimer QueueWatch, 1000
 SetTimer ResumeRun, -200
@@ -2979,7 +2979,7 @@ PageStart(name, w, h) {
     return g
 }
 PageShow(W) {
-    old := Ui.cur, Ui.cur := W, Ui.page := W.name, z := Ui.z, k := Map("moments", "games", "person", "profile", "login", "profile", "edit", "profile")
+    old := Ui.cur, Ui.cur := W, Ui.page := W.name, z := Ui.z, k := Map("moments", "games", "person", "profile", "login", "profile", "edit", "profile", "admin", "profile")
     ww := Round(W.bw * W.z), hh := Round(W.bh * W.z), top := k.Has(W.name) ? k[W.name] : W.name
     W.Show(Format("x{} y{} w{} h{} NoActivate", Round(212 * z + (888 * z - ww) / 2), Round((720 * z - hh) / 2), ww, hh))
     if (IsObject(old) && old != W) {
@@ -3015,6 +3015,7 @@ NavGo(name, *) {
         case "openings": OpeningsPage()
         case "awards": AwardsOpen()
         case "other": OtherPage()
+        case "admin": AdminPage()
     }
 }
 ; Made anew, if that's the page that's open.
@@ -5173,7 +5174,7 @@ ProfileOpen(say := "", *) {
         Btn(388, 408, 44, Chr(0x25B2), (*) => Turn_(-1)), Btn(438, 408, 44, Chr(0x25BC), (*) => Turn_(1))
         Btn(488, 408, Net.owner ? 122 : 248, "FRIEND CODES", (*) => (Net.codes := true, ProfileOpen()))
         if Net.owner
-            Btn(616, 408, 120, Net.open ? "SIGN-UPS: ON" : "SIGN-UPS: OFF", (c, *) => (Net.open := !Net.open, c.Value := Net.open ? "SIGN-UPS: ON" : "SIGN-UPS: OFF", NetSend("open", Net.open ? 1 : 0)))
+            Btn(616, 408, 120, "ADMIN PANEL", (*) => NavGo("admin"), "1E7A52", "FFFFFF")
     } else {
         Head(388, 170, "FRIEND CODES")
         W.SetFont("s8 Norm c" T.dim)
@@ -5697,7 +5698,7 @@ NetHeard(txt, op := "") {
         Net.bad := said = "offline" ? said : "", NetShow()
         return said
     }
-    was := Net.state, boss := Net.owner, who := Net.user, Net.bad := "", Net.state := h[2] = "none" ? "" : h[2], Net.open := h[3] = "1", Net.owner := h[4] = "1", Net.list := [], Net.wait := [], Net.info := Map(), Net.heard := A_TickCount, Net.user := "", feed := [], inv := [], d := "", mine := ""
+    was := Net.state, boss := Net.owner, who := Net.user, Net.bad := "", Net.state := h[2] = "none" ? "" : h[2], Net.open := h[3] = "1", Net.owner := h[4] = "1", Net.list := [], Net.wait := [], Net.info := Map(), Net.heard := A_TickCount, Net.user := "", feed := [], inv := [], d := "", mine := "", Net.tell := "", Net.outs := []
     for x in l {
         p := StrSplit(x, "|")
         switch p[1] {
@@ -5707,6 +5708,12 @@ NetHeard(txt, op := "") {
             case "W":
                 if (p.Length = 3 && p[2] ~= "^[0-9a-f]{12}$")
                     Net.wait.Push({id: p[2], name: CleanName(p[3])})
+            case "K":
+                if (p.Length = 3 && p[2] ~= "^[0-9a-f]{12}$")
+                    Net.outs.Push({id: p[2], name: CleanName(p[3])})
+            case "N":
+                if (p.Length = 4 && AllNumbers(p, 2, 3))
+                    Net.tell := {no: p[2], ago: Number(p[3]), txt: Trim(SubStr(RegExReplace(p[4], "[\x00-\x1F]"), 1, 240))}
             case "P":
                 if (p.Length != 14 || Net.list.Length >= 250 || !(p[2] ~= "^[0-9a-f]{12}$") || !AllNumbers(p, 3, 13))
                     continue
@@ -5754,6 +5761,8 @@ NetHeard(txt, op := "") {
     NetShow()
     if Net.inv.Length
         SetTimer InviteShow, -300
+    if TellNew()
+        SetTimer TellShow, -600
     return "ok"
 }
 AllNumbers(p, a, b) {
@@ -5784,6 +5793,100 @@ ProOpen() {
 NetShow() {
     if ProOpen()
         try ProWin.fill()
+    if (IsObject(Ui) && Ui.page = "admin")
+        try AdmWin.fill()
+}
+
+; ---------------------------------------------------------------- announcements and the admin panel
+; One that I haven't pressed OK on yet. Older than a week isn't news any more.
+TellNew() => IsObject(Net.tell) && Net.tell.txt != "" && Net.tell.ago < 604800 && IniRead(Ini, "Online", "Told", "") != Net.tell.no
+
+; Waits for the game to end and for other popups to close.
+TellShow() {
+    if (!TellNew() || !IsObject(Ui))
+        return
+    if (Gm.running || Net.win || Upd.win)
+        return SetTimer(TellShow, -4000)
+    x := Net.tell, T := Ui.T, W := 360, long := StrLen(x.txt), H := 122 + 21 * Max(1, Ceil(long / 38))
+    g := Net.win := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Announcement", Min(1.25, Ui.z)), g.BackColor := T.card
+    g.AddText(Format("x0 y0 w{} h3 BackgroundFFC83D", W))
+    g.SetFont("s9 Bold cFFC83D", "Segoe UI"), g.AddText(Format("x18 y16 w{} h18", W - 36), "ANNOUNCEMENT")
+    g.SetFont("s11 Norm c" T.txt), g.AddText(Format("x18 y40 w{} h{} +0x80", W - 36, H - 100), x.txt)
+    g.SetFont("s10 Bold cFFFFFF"), ok := g.AddText(Format("x18 y{} w{} h34 Center +0x200 Background1E7A52", H - 50, W - 36), "OK")
+    ok.OnEvent("Click", (*) => (IniWrite(x.no, Ini, "Online", "Told"), g.Destroy(), Net.win := "", SetTimer(InviteShow, -400)))
+    W := Round(W * g.z), H := Round(H * g.z), at := UpdateSpot(W, H), DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
+    try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
+}
+
+; Only for the owner's account. Hiding it is just looks: the leaderboard itself refuses all of this from anybody else.
+AdminPage() {
+    global AdmWin
+    if !Net.owner
+        return ProfileOpen()
+    T := Ui.T, W := PageStart("admin", 758, 494), AdmWin := W, W.BackColor := T.bg, ids := []
+    Lab(x, y, txt) => (W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText(Format("x{} y{} w330", x, y), txt))
+    Btn(x, y, wide, label, fn, col := "", fg := "") => (W.SetFont("s10 Bold c" (fg = "" ? T.txt : fg), "Segoe UI"), c := W.AddText(Format("x{} y{} w{} h34 Center +0x200 Background{}", x, y, wide, col = "" ? T.btn : col), label), c.OnEvent("Click", fn), c)
+    W.SetFont("s16 Bold c" T.txt, "Segoe UI"), W.AddText("x22 y12 w330 h32", "Admin panel")
+    W.SetFont("s9 Norm c" T.dim), W.AddText("x22 y44 w342 h18", "Only your account can open or use this.")
+    Lab(22, 78, "ANNOUNCEMENT TO EVERY PLAYER")
+    W.SetFont("s11 Norm c" T.txt), box := W.AddEdit("x22 y96 w342 h104 Multi -WantReturn -VScroll -E0x200 Limit240 Background" T.card, "")
+    Btn(22, 208, 200, "SEND TO EVERYONE", (*) => Send_(), "1E7A52", "FFFFFF"), Btn(230, 208, 134, "TAKE IT DOWN", (*) => Down_())
+    Lab(22, 258, "UP NOW"), W.SetFont("s10 Norm c" T.txt), up := W.AddText("x22 y276 w342 h76 +0x80", "")
+    Lab(22, 364, "NEW PLAYERS"), signs := Btn(22, 382, 342, "", (*) => Signs_())
+    Lab(388, 22, "PLAYERS"), W.SetFont("s9 Norm c" T.dim), sum := W.AddText("x456 y20 w280 h18 Right", "")
+    W.SetFont("s10 Norm c" T.txt), lv := W.AddListView("x386 y44 w350 h330 -Hdr -Multi -E0x200 +0x4 +LV0x10000 Background" T.card, ["n", "l", "s"])
+    for i, wide in [160, 70, 98]
+        lv.ModifyCol(i, Round(wide * W.z))
+    Btn(388, 382, 112, "PROFILE", (*) => Who_("open")), Btn(506, 382, 112, "KICK", (*) => Who_("kick")), Btn(624, 382, 112, "BRING BACK", (*) => Who_("yes"))
+    Btn(22, 432, 342, "BACK", (*) => NavGo("profile"))
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), line := W.AddText("x388 y432 w348 h50", "")
+    Say_(txt) {
+        try line.Value := txt
+    }
+    Fill_() {
+        if !Net.owner
+            return SetTimer(NavGo.Bind("profile"), -10)
+        was := lv.GetNext() ? ids[lv.GetNext()].id : "", ids := [], on := 0, lv.Delete()
+        for s in Net.list
+            here := s.ago < 600, on += here, ids.Push({id: s.id, name: s.name, me: s.me, out: false}), lv.Add(, s.name (s.me ? " (you)" : ""), "Level " LevelOf(s.xp), s.playing ? "playing now" : here ? "online" : Ago(s.ago) " ago")
+        for s in Net.outs
+            ids.Push({id: s.id, name: s.name, me: false, out: true}), lv.Add(, s.name, "", "kicked")
+        for i, x in ids
+            if (x.id = was)
+                lv.Modify(i, "Select")
+        sum.Value := Net.list.Length " players  " Chr(0xB7) "  " on " online"
+        signs.Value := Net.open ? "SIGN-UPS ARE ON" : "SIGN-UPS ARE OFF"
+        up.Value := IsObject(Net.tell) && Net.tell.txt != "" ? Net.tell.txt "`n(" (Net.tell.ago < 90 ? "just now" : Ago(Net.tell.ago) " ago") ")" : "Nothing."
+    }
+    Send_() {
+        txt := Trim(RegExReplace(box.Value, "[\x00-\x1F|]+", " "))
+        if (txt = "")
+            return Say_("Type something first.")
+        if (MsgBox("Send this to every player?`n`n" txt, "Chess Player", "YesNo 0x40000 Owner" Ui.Hwnd) != "Yes")
+            return
+        Say_("Sending..."), NetSend("tell", txt, , (said) => said = "ok" ? (Clear_(), Say_("Sent. Players see it within about 2 minutes, or when their game ends.")) : Say_(NetWhy(said)))
+    }
+    Clear_() {
+        try box.Value := ""
+    }
+    Down_() => (Say_("Taking it down..."), NetSend("tell", "", , (said) => Say_(said = "ok" ? "It's down. Anyone who hasn't seen it yet won't." : NetWhy(said))))
+    Signs_() => NetSend("open", Net.open ? 0 : 1, , (said) => Say_(said = "ok" ? (Net.open ? "New players can sign up." : "Nobody new can sign up.") : NetWhy(said)))
+    Who_(what) {
+        if !(i := lv.GetNext())
+            return Say_("Click a player in the list first.")
+        s := ids[i]
+        if (what = "open")
+            return s.out ? Say_("Kicked players have no profile to look at.") : PersonOpen(s.id)
+        if (what = "yes" && !s.out)
+            return Say_(s.name " isn't kicked.")
+        if (what = "kick" && (s.me || s.out))
+            return Say_(s.me ? "You can't kick yourself." : s.name " is kicked already.")
+        if (what = "kick" && MsgBox("Kick " s.name "? They can't log in again until you bring them back.", "Chess Player", "YesNo 0x40000 Owner" Ui.Hwnd) != "Yes")
+            return
+        NetSend(what, s.id, , (said) => Say_(said = "ok" ? s.name (what = "kick" ? " is kicked." : " can play again.") : NetWhy(said)))
+    }
+    W.fill := (*) => Fill_(), Fill_(), PageShow(W), NetSend("look")
 }
 
 ; Every few seconds. Asks for news when somebody is looking, and now and then for invites and GGs.
