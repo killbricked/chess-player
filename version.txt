@@ -1,5 +1,6 @@
-5.8
-20d084436b2d84cb471fb32dfca9ffe3a2b2fde6bf3af7763b1b62f08b5bdc15
-Make your own theme, profile frames, a win chance graph, pick your own keys, and full screen shows your live board on every page.
+5.9
+c037a9011e688b2faa93fe5cbcbe721f4d692a5c25266e73bea4176f43888846
+Pieces slide, a taken pieces row, names burn at 5 wins in a row, and you can pick the opening it plays against bots.
+5.9|Pieces slide, a taken pieces row, names burn at 5 wins in a row, and you can pick the opening it plays against bots.
 5.8|Make your own theme, profile frames, a win chance graph, pick your own keys, and full screen shows your live board on every page.
 5.7.2|Full screen: press the square button at the top right. And if you skip updates, this popup now shows what was new in each one.
