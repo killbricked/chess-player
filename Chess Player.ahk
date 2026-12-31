@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.9"
+ChessVer := "5.9.1"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -96,7 +96,7 @@ if (MyColor ~= "i)^[0-9A-F]{6}$")
     Themes["Your own"] := ThemeOwn(MyColor)
 ThemeOrder := ["Spotify green", "Discord blue", "Plain white", "Deep red", "Soft gold", "Hot pink", "Dark", "Purple", "Chess.com", "Lichess"]
 Slide := ""
-Gm := {running: false, openAs: "", board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false, ahead: "", noPre: false}
+Gm := {running: false, openAs: "", board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", rollAt: -1, clock: "", mark: false, ahead: "", noPre: false}
 Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
 Ui := ""
@@ -668,7 +668,7 @@ PlayGame() {
     if IsObject(Gm.resume)
         played := ResumeGame()
     else
-        Gm.roll := "", SetupGame(), Gm.clock := ""
+        Gm.roll := "", Gm.rollAt := -1, SetupGame(), Gm.clock := ""
     Gm.openAs := "", GameStyle(), ClockNew(Gm.clock), Gm.clock := "", Gm.ahead := "", Gm.noPre := false
     Gm.last := "", Gm.mine := "", Gm.theirs := "", Gm.played := played, Gm.rated := "", Gm.fxN := Gm.moves.Length, Gm.talk := "", Gm.result := "", Gm.gain := 0
     UiBoard(), UiMoves(), UiInfo()
@@ -1589,7 +1589,7 @@ GivesAway(m) {
 
 StyleThink(ms, only, legal) {
     static ahead := 0
-    how := GameStyle()
+    StyleRoll(), how := GameStyle()
     static armies := Map("Rook army", "r", "Knight army", "n", "Queen army", "q", "Bishop army", "b")
     if armies.Has(how)
         return ArmyMove(ms, only, armies[how])
@@ -2035,7 +2035,7 @@ WaitForGrid(target, ms) {
 ; only goes through when they land on that square. Every way they can do that is looked at first.
 PreMove(legal) {
     static fine := Map("Normal", 1, "Aggressive", 1, "Attack", 1, "Checks", 1, "Sacrifice", 1, "Pawn storm", 1, "Speedrun", 1), worth := Map("p", 1, "n", 3, "b", 3, "r", 5, "q", 9, "k", 99)
-    if (!fine.Has(GameStyle()) || Eng.pv.Length < 2)
+    if (!fine.Has(GameKind()) || Eng.pv.Length < 2)
         return ""
     r := Eng.pv[1], m := PreFits(r, Eng.pv[2], legal, &these), good := false, Eng.StopPonder()
     if !m {                                                     ; a trade they could make: the most valuable piece first
@@ -3507,7 +3507,7 @@ Tile_(gr, wide, h, on) {
 StylePage() {
     static look := Map("Normal", [0x265A, "Just the best move"], "Aggressive", [0x2694, "Checks, attacks and sacrifices"], "Troll", [0x265F, "Silly on purpose, still wins"], "Armies", [0x265C, "Turns every pawn into one piece"], "Special", [0x2605, "The weird and fun ones"])
     static more := Map("Mix", "A bit of everything", "Attack", "Goes for the king", "Checks", "Checks whenever it can", "Sacrifice", "Gives pieces away for the attack", "Pawn storm", "Pushes all its pawns at the king", "Silly opening", "Opens silly, then plays for real", "King walk", "The king goes for a stroll", "Copycat", "Copies the bot's moves"
-        , "Humiliation", "Takes every piece, then mates", "Rook army", "Every pawn becomes a rook, then mate", "Knight army", "Every pawn becomes a knight, then mate", "Queen army", "Every pawn becomes a queen, then mate", "Bishop army", "Every pawn becomes a bishop, then mate", "Speedrun", "Mates as fast as it can", "Pacifist", "Takes as little as it can", "Random", "Another one every game")
+        , "Humiliation", "Takes every piece, then mates", "Rook army", "Every pawn becomes a rook, then mate", "Knight army", "Every pawn becomes a knight, then mate", "Queen army", "Every pawn becomes a queen, then mate", "Bishop army", "Every pawn becomes a bishop, then mate", "Speedrun", "Mates as fast as it can", "Pacifist", "Takes as little as it can", "Random", "Another style every move")
     W := PageStart("style", 880, 720), T := Ui.T, PageHead(W, "Play style", "How it plays against bots. A change counts from the next move.")
     for i, name in PlayStyles
         Card_(24 + (i - 1) * 168, 88, 160, 170, look[name][1], name, look[name][2], name = PlayStyle, StylePick_.Bind(name), true)
@@ -4014,7 +4014,7 @@ Talk(what, piece := "") {
 
 ; ---------------------------------------------------------------- the last game: how it went, and playing it back
 GameEnded(res) {
-    how := GameStyle(), Gm.result := res, Talk(res)
+    how := GameKind(), Gm.result := res, Talk(res)
     IniWrite Number(IniRead(Ini, "Styles", how " " res, 0)) + 1, Ini, "Styles", how " " res
     try OpeningFill(), OpeningAdd(Gm, res), PageAgain("openings")
     catch as e
@@ -4037,7 +4037,7 @@ KeepGame() {
     global LastG
     if (!Gm.played || !Gm.HasProp("start") || Gm.moves.Length < (Gm.result != "" ? 2 : 10))
         return
-    LastG := {start: Gm.start, first: Gm.first, my: Gm.my, flip: Gm.flip, fen: Gm.fen, moves: Gm.moves.Clone(), res: Gm.result, style: StyleName(GameStyle()), vals: [], best: [], busy: false, slot: 0, at: A_Now}
+    LastG := {start: Gm.start, first: Gm.first, my: Gm.my, flip: Gm.flip, fen: Gm.fen, moves: Gm.moves.Clone(), res: Gm.result, style: StyleName(GameKind()), vals: [], best: [], busy: false, slot: 0, at: A_Now}
     SaveGame(LastG)
     try NetGame(LastG)
     if (Gm.result = "" || Gm.quit)                              ; stopped by hand: looked at when you open it
@@ -4360,7 +4360,7 @@ ReplayMistake() {
 }
 
 ; ---------------------------------------------------------------- Pacifist, Speedrun and Random
-; What this game is played in: a kind, or the style itself for a mix. Random picks another one for every game.
+; What this game is played in: a kind, or the style itself for a mix. Random picks another one for every move.
 GameStyle() {
     static last := "", all := ["Aggressive", "Attack", "Checks", "Sacrifice", "Pawn storm", "Troll", "King walk", "Rook army", "Knight army", "Queen army", "Bishop army", "Speedrun", "Pacifist", "Humiliation", "Copycat"]
     kind := KindOf(PlayStyle)
@@ -4369,10 +4369,17 @@ GameStyle() {
     while (Gm.roll = "") {
         x := all[Random(1, all.Length)]
         if (x != last)
-            Gm.roll := last := x
+            Gm.roll := last := x, Gm.rollAt := Gm.moves.Length
     }
     return Gm.roll
 }
+; Random gets a new style for this move. Looking at the same move again keeps it.
+StyleRoll() {
+    if (GameKind() = "Random" && Gm.rollAt != Gm.moves.Length)
+        Gm.roll := "", GameStyle(), Note("Style for this move: " Gm.roll), UiInfo()
+}
+; What the whole game counts as.
+GameKind() => KindOf(PlayStyle) = "Random" ? "Random" : GameStyle()
 
 ; The kind of this style that's picked, "" for a style without kinds. How it's called on the screen. And in which style a kind is.
 KindOf(how) => StyleKinds.Has(how) ? KindNow[how] : ""
@@ -4891,6 +4898,35 @@ French Exchange|e2e4 e7e6 d2d4 d7d5 e4d5
 Caro-Kann Defense|e2e4 c7c6
 Caro-Kann Advance|e2e4 c7c6 d2d4 d7d5 e4e5
 Caro-Kann Exchange|e2e4 c7c6 d2d4 d7d5 e4d5
+Alien Gambit|e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7
+Halloween Gambit|e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f3e5
+Cochrane Gambit|e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f7
+Wing Gambit|e2e4 c7c5 b2b4
+Goring Gambit|e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 c2c3
+Muzio Gambit|e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 f1c4 g5g4 e1g1
+Allgaier Gambit|e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 h2h4 g5g4 f3g5
+Bishop's Gambit|e2e4 e7e5 f2f4 e5f4 f1c4
+Jerome Gambit|e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c4f7
+Milner-Barry Gambit|e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6 f1d3
+Staunton Gambit|d2d4 f7f5 e2e4
+Tennison Gambit|g1f3 d7d5 e2e4
+Urusov Gambit|e2e4 e7e5 f1c4 g8f6 d2d4 e5d4 g1f3
+Boden-Kieseritzky Gambit|e2e4 e7e5 g1f3 g8f6 f1c4 f6e4 b1c3
+Nakhmanson Gambit|e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d4 e5d4 e1g1 f6e4 b1c3
+Geller Gambit|d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 e2e4
+Alapin-Diemer Gambit|e2e4 e7e6 d2d4 d7d5 c1e3
+Stafford Gambit|e2e4 e7e5 g1f3 g8f6 f3e5 b8c6
+Marshall Attack|e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 e8g8 c2c3 d7d5
+Icelandic Gambit|e2e4 d7d5 e4d5 g8f6 c2c4 e7e6
+Portuguese Gambit|e2e4 d7d5 e4d5 g8f6 d2d4 c8g4
+Blackburne Shilling Gambit|e2e4 e7e5 g1f3 b8c6 f1c4 c6d4
+Falkbeer Countergambit|e2e4 e7e5 f2f4 d7d5
+Rousseau Gambit|e2e4 e7e5 g1f3 b8c6 f1c4 f7f5
+Schliemann Gambit|e2e4 e7e5 g1f3 b8c6 f1b5 f7f5
+Blumenfeld Gambit|d2d4 g8f6 c2c4 e7e6 g1f3 c7c5 d4d5 b7b5
+Fajarowicz Gambit|d2d4 g8f6 c2c4 e7e5 d4e5 f6e4
+Traxler Counterattack|e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 f8c5
+Hennig-Schara Gambit|d2d4 d7d5 c2c4 e7e6 b1c3 c7c5 c4d5 c5d4
 Scandinavian Defense|e2e4 d7d5
 Pirc Defense|e2e4 d7d6
 Modern Defense|e2e4 g7g6
@@ -5013,6 +5049,8 @@ OpeningMove(ms, only, legal) {
     m := OpeningNext()
     if (m = "" || !HasValue(legal, m) || only != "" && !HasValue(StrSplit(only, " "), m))
         return ""
+    if (Gm.my = "w" && OpenW ~= "^(Alien|Jerome) Gambit$")         ; giving a piece away is the whole idea
+        return Eng.Best(ms, "", m)
     top := Eng.Rate(120), it := Eng.Rate(120, m)
     if (Min(top.val, 2000) - Min(it.val, 2000) > ((Gm.my = "w" ? OpenW : OpenB) = "Random" ? 150 : 280)) {      ; one you picked yourself may be a bit cheeky
         Note("Left the opening: " m " isn't good here")
@@ -5656,7 +5694,7 @@ CountShow() {
     static armies := Map("Rook army", "r", "Knight army", "n", "Queen army", "q", "Bishop army", "b")
     if (!IsObject(Ui) || !Ui.HasProp("count"))
         return
-    how := GameStyle(), p := armies.Has(how) ? armies[how] : "r", n := 0, c := Gm.my = "w" ? StrUpper(p) : p, best := Best_(p)
+    how := GameKind(), p := armies.Has(how) ? armies[how] : "r", n := 0, c := Gm.my = "w" ? StrUpper(p) : p, best := Best_(p)
     for q in Gm.board
         n += q == c
     Ui.count.Value := Chr(Map("q", 0x265B, "r", 0x265C, "b", 0x265D, "n", 0x265E)[p]) " " (Gm.board.Length = 64 ? PieceName(p) " now: " n "    " : "") (n > (p = "q" ? 1 : 2) && n > best ? "new record!" : "record: " (best ? best : "none yet"))
