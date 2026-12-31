@@ -1,3 +1,3 @@
-5.1
-cdc1e16fb7d9af0e7343667a09fd0bcd2ee2b68251e75fd0a118a949a9c39f8c
-New win animation on the board itself, and it remembers its losses and draws even after you close it, so it won't lose or draw the same way again.
+5.2
+9fbf193ab994e5830b0ed7eb67bb8cc16be8129737160853dc66845a5e858686
+Manual mode now draws a green arrow on the real board, from the piece to where it should go. For games against bots.

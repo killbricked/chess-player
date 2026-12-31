@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.1"
+ChessVer := "5.2"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -2214,7 +2214,7 @@ DrawHint() {
     if (Gm.step > 0)
         Frame(Sq(from), "FFD000", HintWins)
     if (Gm.step = 2) {
-        Frame(Sq(to), "20F070", HintWins)
+        Frame(Sq(to), "20F070", HintWins), HintArrow(Sq(from), Sq(to))
         Gm.mine := m
         if IsObject(Ui)
             Ui.best.Value := UiMoveText(m)
@@ -2235,6 +2235,22 @@ Frame(at, colour, list, inner := 0) {
     DllCall("SetWindowRgn", "ptr", hw.Hwnd, "ptr", rg, "int", 0)
     list.Push(hw)
     hw.Show(Format("x{} y{} w{} h{} NoActivate", c[1] - s // 2 - g, c[2] - s // 2 - g, w, w))
+}
+
+; An arrow over the real board from the piece to its square. Clicks go through it. Left out in stream mode: there it
+; would be in my own pictures of the board and cover the pieces on the way.
+HintArrow(from, to) {
+    if (StreamOn && Gm.shape)
+        return
+    a := SquareXY(from), z := SquareXY(to), s := Brd.w / 8, len := Sqrt((z[1] - a[1]) ** 2 + (z[2] - a[2]) ** 2)
+    if (len < 1 || !(hw := Overlay("20F070")))
+        return
+    ux := (z[1] - a[1]) / len, uy := (z[2] - a[2]) / len, begin := s * 0.3, neck := len - s * 0.34, pts := Buffer(56)
+    for i, p in [[begin, 0.075], [neck, 0.075], [neck, 0.22], [len, 0], [neck, -0.22], [neck, -0.075], [begin, -0.075]]     ; along the arrow, to its side
+        NumPut("int", Round(a[1] - Brd.x + ux * p[1] - uy * p[2] * s), "int", Round(a[2] - Brd.y + uy * p[1] + ux * p[2] * s), pts, (i - 1) * 8)
+    WinSetTransparent 185, hw.Hwnd
+    DllCall("SetWindowRgn", "ptr", hw.Hwnd, "ptr", DllCall("CreatePolygonRgn", "ptr", pts, "int", 7, "int", 2, "ptr"), "int", 0)
+    HintWins.Push(hw), hw.Show(Format("x{} y{} w{} h{} NoActivate", Brd.x, Brd.y, Brd.w, Brd.h))
 }
 
 ; Where a frame goes: out = how far it starts outside the square (minus = inside), thick = how wide the line is.
