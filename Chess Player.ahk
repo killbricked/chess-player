@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.5.1"
+ChessVer := "5.6"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -35,7 +35,9 @@ ThinkMin := Number(IniRead(Ini, "Settings", "ThinkMin", ThinkTime))
 ThinkMax := Number(IniRead(Ini, "Settings", "ThinkMax", ThinkTime))
 SkillLevel := SkillNear(Number(IniRead(Ini, "Settings", "Skill", SkillLevel)))
 DragMoves := Number(IniRead(Ini, "Settings", "Drag", DragMoves))
-UiTheme := IniRead(Ini, "Settings", "Theme", "Dark")
+UiTheme := IniRead(Ini, "Settings", "Theme", "Spotify green")
+if (UiTheme = "Dark" && !IniRead(Ini, "Settings", "Look56", 0))      ; the old standard theme becomes the new one, once
+    UiTheme := "Spotify green", IniWrite(UiTheme, Ini, "Settings", "Theme"), IniWrite(1, Ini, "Settings", "Look56")
 LearnOn := Number(IniRead(Ini, "Settings", "Learn", 1))
 Learned := "", LearnedDraw := Map(), LearnFile := A_ScriptDir "\Chess Learned.txt"      ; position|move|L or D
 PlayStyles := ["Normal", "Aggressive", "Troll", "Armies", "Special"]
@@ -74,7 +76,13 @@ Themes := Map(
         , light: "EBECD0", dark: "779556", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265F), iconFont: "Segoe UI Symbol", go: "START", say: ""},
     "Lichess", {bg: "161512", card: "262421", line: "3A3835", txt: "DDDDDD", dim: "999999", two: "8A5CFF", acc: "3692E7", btn: "34322E", btnH: "44423D"
         , light: "F0D9B5", dark: "B58863", title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265E), iconFont: "Segoe UI Symbol", go: "START", say: ""})
-ThemeOrder := ["Dark", "Purple", "Chess.com", "Lichess"]
+for name, ink in Map("Dark", "00170C", "Purple", "14062A", "Chess.com", "0F1A05", "Lichess", "FFFFFF")
+    Themes[name].on := ink                                      ; the words on a button in the theme's colour
+Themes["Spotify green"] := ThemeNew("0A0A0A", "151515", "262626", "1ED760", "000000", "DFE5E0", "4F6B58"), Themes["Discord blue"] := ThemeNew("1E1F22", "2B2D31", "3A3C43", "5865F2", "FFFFFF", "DFE1EE", "6871A8")
+Themes["Plain white"] := ThemeNew("101010", "1B1B1B", "2B2B2B", "FFFFFF", "000000", "E2E2E2", "7A7A7A"), Themes["Deep red"] := ThemeNew("0F0B0B", "1A1414", "2C2121", "E5383B", "FFFFFF", "EADFDC", "8C4A46")
+Themes["Soft gold"] := ThemeNew("100E0A", "1B1812", "2E291E", "E9B949", "1A1200", "EFE3C8", "94784A"), Themes["Hot pink"] := ThemeNew("100B0E", "1B1318", "2E2028", "FF5FA2", "1E0010", "F3DFE8", "A3617E")
+ThemeNew(bg, card, btn, acc, ink, light, dark) => {bg: bg, card: card, line: Skin.Hex(Skin.Lite(btn, 0.06)), txt: "F3F3F6", dim: "9B9BA6", two: acc, acc: acc, on: ink, btn: btn, btnH: Skin.Hex(Skin.Lite(btn, 0.1)), light: light, dark: dark, title: "CHESS PLAYER", tsize: 12, icon: Chr(0x265B), iconFont: "Segoe UI Symbol", go: "START", say: ""}
+ThemeOrder := ["Spotify green", "Discord blue", "Plain white", "Deep red", "Soft gold", "Hot pink", "Dark", "Purple", "Chess.com", "Lichess"]
 Gm := {running: false, board: [], moves: [], fen: "", first: "w", tpl: [], my: "w", flip: false, engName: "", last: "", mine: "", theirs: "", thD: 0, thK: 0, bgSet: "", loc: "", locM: "", locOk: "", stampN: 0, shape: false, why: "", found: 0, guess: Map(), hunch: Map(), played: false, tip: "", step: 0, rated: "", rateCol: "", marks: Map(), loop: false, quit: false, play: false, over: false, qFree: false, qHits: 0, games: 0, fxN: 0, talk: "", talkTill: 0, result: "", busy: false, resume: "", roll: "", clock: "", mark: false, ahead: "", noPre: false}
 Upd := {req: "", new: "", win: "", no: "", seen: "", from: ""}
 Eng := ""
@@ -2884,7 +2892,7 @@ class Capture {
 
 ; ---------------------------------------------------------------- the control panel
 ; ---------------------------------------------------------------- the window
-; Everything is written down for a 1100 x 720 window and grows with the screen. The menu is on the left. Every page is a
+; Everything is written down for a 940 x 784 window and grows with the screen. The menu is on top. Every page is a
 ; window of its own inside the big one, so a page can be made anew without touching the rest.
 ; ---------------------------------------------------------------- the look: one skin for every page, button, card and popup
 class ZGui extends Gui {
@@ -2917,7 +2925,7 @@ class ZGui extends Gui {
         return x
     }
     Field(o) {
-        if RegExMatch(o, "^x(\d[\d.]*) y([\d.]+) w([\d.]+) h([\d.]+).*Background([0-9A-Fa-f]{6})", &m)
+        if (!InStr(o, "-VScroll") && RegExMatch(o, "^x(\d[\d.]*) y([\d.]+) w([\d.]+) h([\d.]+).*Background([0-9A-Fa-f]{6})", &m))
             this.Paint(DecoField.Bind(m[1], m[2], m[3], m[4], m[5]))
     }
     Lines_(c) => (SendMessage(0x1A0, 0, Round(19 * this.z), c), Skin.kind[c.Hwnd] := {k: "list", win: this}, Skin.Dark(c))
@@ -2928,13 +2936,13 @@ class ZGui extends Gui {
 }
 
 class Skin {
-    static cb := 0, win := Map(), kind := Map(), big := "", T := "", glow := 0
+    static cb := 0, win := Map(), kind := Map(), big := "", T := "", icons := FileExist(A_WinDir "\Fonts\SegoeIcons.ttf") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets"
     static On(g) {
         if !Skin.cb {
             Skin.cb := CallbackCreate(SkinProc, "F", 6), DllCall("LoadLibrary", "str", "comctl32"), DllCall("LoadLibrary", "str", "uxtheme")
             try DllCall(DllCall("GetProcAddress", "ptr", DllCall("GetModuleHandle", "str", "uxtheme", "ptr"), "ptr", 135, "ptr"), "int", 2)     ; dark lists and scroll bars
         }
-        Skin.T := IsObject(Ui) && Ui.HasProp("T") ? Ui.T : Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Dark"]
+        Skin.T := IsObject(Ui) && Ui.HasProp("T") ? Ui.T : Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Spotify green"]
         Skin.win[g.Hwnd] := g, DllCall("comctl32\SetWindowSubclass", "ptr", g.Hwnd, "ptr", Skin.cb, "uptr", 1, "uptr", 0)
     }
     static Dark(c, name := "DarkMode_Explorer") {
@@ -2953,6 +2961,13 @@ class Skin {
     static Lite(c, k) => Skin.Mix(c, k < 0 ? 0 : 0xFFFFFF, Abs(k))
     static Hot(c, k) => (c := Skin.Num(c), Min(255, Round((c >> 16) * k)) << 16 | Min(255, Round((c >> 8 & 255) * k)) << 8 | Min(255, Round((c & 255) * k)))
     static Hex(n) => Format("{:06X}", n)
+    ; "MARK BOARD" becomes "Mark board". START and STOP stay loud.
+    static Calm(t) {
+        if (t ~= "[a-z]" || t ~= "  (START|STOP)$" || !(t ~= "[A-Z]{2}"))
+            return t
+        t := StrLower(t), t := RegExReplace(t, "\b(gifs?|ok|xp|f\d+)\b", "$U1"), t := StrReplace(t, "GIFS", "GIFs"), t := StrReplace(t, "chess.com", "Chess.com")
+        return RegExReplace(t, "^([^a-z]*)([a-z])", "$1$U2")
+    }
     static Free(b) {
         if IsObject(b)
             DllCall("SelectObject", "ptr", b.dc, "ptr", b.old), DllCall("DeleteObject", "ptr", b.br), DllCall("DeleteObject", "ptr", b.bm), DllCall("DeleteDC", "ptr", b.dc)
@@ -2968,16 +2983,7 @@ class Skin {
     }
     ; The big background that every page is a piece of.
     static Root(w, h, z, T) {
-        Skin.Free(Skin.big), Skin.T := T, GBegin0(), b := Skin.big := Skin.Sheet(w, h), gr := Skin.Pen(b.dc), DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", z, "float", z, "int", 0), W1 := w / z, H1 := h / z, two := T.HasProp("two") ? T.two : "5A3CFF"
-        GGrad(gr, 0, 0, W1, H1, 0, 0xFF000000 | Skin.Lite(T.bg, 0.035), 0xFF000000 | Skin.Lite(T.bg, -0.45))
-        GGlow(gr, W1 * 0.93, -30, 520, 0x40000000 | Skin.Num(T.acc)), GGlow(gr, W1 * 0.26, H1 + 40, 560, 0x48000000 | Skin.Num(two)), GGlow(gr, W1 * 1.02, H1 * 0.95, 380, 0x26000000 | Skin.Num(two))
-        Loop 15 {                                               ; a chessboard that fades away
-            i := A_Index - 1
-            Loop 10
-                if Mod(i + A_Index, 2)
-                    a := Round(11 * Max(0, 1 - (14 - i) / 13) * Max(0, 1 - (A_Index - 1) / 9)), a ? GFill(gr, a << 24 | 0xFFFFFF, W1 - (15 - i) * 60, (A_Index - 1) * 60, 60, 60) : 0
-        }
-        DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr)
+        Skin.Free(Skin.big), Skin.T := T, GBegin0(), b := Skin.big := Skin.Sheet(w, h), gr := Skin.Pen(b.dc), GFill(gr, Argb(T.bg), 0, 0, w, h), DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr)
     }
     ; What's behind everything on this window: its piece of the big one, with its cards on top.
     static Back(g) {
@@ -2993,7 +2999,7 @@ class Skin {
             DllCall("BitBlt", "ptr", b.dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", Skin.big.dc, "int", g.ox, "int", g.oy, "uint", 0xCC0020)
         gr := Skin.Pen(b.dc), DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", g.z, "float", g.z, "int", 0)
         if !(g.HasProp("paged") && IsObject(Skin.big))
-            GGrad(gr, 0, 0, w / g.z, h / g.z, 0, 0xFF000000 | Skin.Lite(Skin.T.card, 0.03), 0xFF000000 | Skin.Lite(Skin.T.bg, -0.2)), GGlow(gr, w / g.z, 0, w / g.z * 0.8, 0x30000000 | Skin.Num(Skin.T.acc))
+            GFill(gr, Argb(Skin.T.card), 0, 0, w / g.z, h / g.z)
         if g.head
             k := Skin.big ? Ui.z / g.z : 1, DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", k, "float", k, "int", 0), (g.head)(gr), DllCall("gdiplus\GdipScaleWorldTransform", "ptr", gr, "float", 1 / k, "float", 1 / k, "int", 0)
         DllCall("gdiplus\GdipTranslateWorldTransform", "ptr", gr, "float", 0, "float", g.dy, "int", 0)
@@ -3013,7 +3019,7 @@ class Skin {
             return true
         s := Skin.Sheet(w, h), gr := Skin.Pen(s.dc), GFill(gr, Argb(Skin.T.card), 0, 0, w, h), a := Skin.Num(Skin.T.acc)
         if on
-            GPill(gr, 0, 0, w - 1, h - 1, 5 * z, 0x90000000 | a, 0x18000000 | a, true), GPill(gr, 0, 0, 3 * z, h - 1, 1.5 * z, 0xFF000000 | a, 0xFF000000 | a)
+            GFill(gr, Argb(Skin.T.btn), 0, 0, w, h), GFill(gr, 0xFF000000 | a, 0, 0, 3 * z, h)
         DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("GdiFlush"), n := SendMessage(0x18A, i, 0, ctl), t := Buffer(n * 2 + 4, 0), SendMessage(0x189, i, t, ctl), q := Buffer(16), NumPut("int", Round(8 * z), "int", 0, "int", w, "int", h, q)
         old := DllCall("SelectObject", "ptr", s.dc, "ptr", SendMessage(0x31, 0, 0, ctl), "ptr"), c := Skin.Num(on ? "FFFFFF" : Skin.T.txt), DllCall("SetTextColor", "ptr", s.dc, "uint", (c & 255) << 16 | c & 0xFF00 | c >> 16), DllCall("SetBkMode", "ptr", s.dc, "int", 1)
         DllCall("DrawTextW", "ptr", s.dc, "ptr", t, "int", -1, "ptr", q, "uint", 0x924), DllCall("SelectObject", "ptr", s.dc, "ptr", old), DllCall("BitBlt", "ptr", dc, "int", x, "int", y, "int", w, "int", h, "ptr", s.dc, "int", 0, "int", 0, "uint", 0xCC0020), Skin.Free(s)
@@ -3033,38 +3039,30 @@ class Skin {
             DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("GdiFlush"), DllCall("SetBkMode", "ptr", s.dc, "int", 1), old := DllCall("SelectObject", "ptr", s.dc, "ptr", SendMessage(0x31, 0, 0, ctl), "ptr"), q := Buffer(16, 0), NumPut("int", w, q, 8), high := DllCall("DrawTextW", "ptr", s.dc, "wstr", txt, "int", -1, "ptr", q, "uint", 0xC10)
             NumPut("int", 0, "int", Max(0, (h - high) // 2), "int", w, "int", h, q), DllCall("DrawTextW", "ptr", s.dc, "wstr", txt, "int", -1, "ptr", q, "uint", 0x810), DllCall("SelectObject", "ptr", s.dc, "ptr", old)
         } else if (k.k = "bar") {
-            r := h / 2, v := Max(0, Min(1, (IsNumber(txt) ? txt : 0) / k.top)), GPill(gr, 0, 0, w, h, r, 0xFF000000 | Skin.Lite(col[2], -0.25), 0xFF000000 | col[2])
+            v := Max(0, Min(1, (IsNumber(txt) ? txt : 0) / k.top)), GFill(gr, 0xFF000000 | col[2], 0, 0, w, h)
             if (v * w > 1)
-                GPill(gr, 0, 0, Max(h, v * w), h, r, 0xFF000000 | Skin.Lite(col[1], 0.3), 0xFF000000 | Skin.Lite(col[1], -0.12))
+                GPill(gr, 0, 0, v * w, h, 0, 0xFF000000 | col[1], 0xFF000000 | Skin.Lite(col[1], 0.35), true)
             DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr)
         } else {
-            bt := IsObject(Ui) && Ui.HasProp("btn") && Ui.btn.Has(ctl) ? Ui.btn[ctl] : "", heat := bt ? bt.heat : 0, base := bt ? Skin.Mix(bt.col, bt.hover, heat) : col[2], T := Skin.T, acc := Skin.Num(T.acc), r := Min(h / 2, (h > 60 * z ? 14 : 9) * z)
-            if (k.HasProp("nav")) {
-                if k.on
-                    GPill(gr, 0, 0, w, h, r, 0x50000000 | acc, 0x06000000 | acc, true), GPill(gr, 0, h * 0.2, 4 * z, h * 0.6, 2 * z, 0xFF000000 | Skin.Lite(acc, 0.3), 0xFF000000 | acc)
-                else if heat
-                    GPill(gr, 0, 0, w, h, r, Round(34 * heat) << 24 | 0xFFFFFF, Round(4 * heat) << 24 | 0xFFFFFF, true)
-            } else if (k.HasProp("plain")) {
-                if heat
-                    GPill(gr, 0, 0, w, h, r, Round(26 * heat) << 24 | 0xFFFFFF, Round(12 * heat) << 24 | 0xFFFFFF)
-            } else {
-                hi := Max(base >> 16, base >> 8 & 255, base & 255), lo := Min(base >> 16, base >> 8 & 255, base & 255), vivid := hi - lo > 60
-                GPill(gr, 0.5, 0.5, w - 1, h - 1, r, 0xFF000000 | (vivid ? Skin.Hot(base, 1.5) : Skin.Lite(base, 0.09)), 0xFF000000 | (vivid ? Skin.Hot(base, 0.92) : Skin.Lite(base, -0.22)))
-                if (k.HasProp("pulse") && vivid)
-                    p := (Sin(Skin.glow / 9) + 1) / 2, GGlow(gr, w * 0.5, h * 1.1, w * 0.62, Round(50 + 80 * p) << 24 | Skin.Lite(base, 0.55), h * 0.9)
-                GPill(gr, 1.5 * z, 1.5 * z, w - 3 * z, h * 0.46, Max(1, r - 1.5 * z), (vivid ? 0x20 : 0x12) << 24 | 0xFFFFFF, 0x02FFFFFF)
-                GEdge(gr, 0.5, 0.5, w - 1, h - 1, r, (vivid ? 0x60 : 0x24) << 24 | (vivid ? Skin.Lite(base, 0.5) : 0xFFFFFF), 1)
-                if heat
-                    GEdge(gr, 1, 1, w - 2, h - 2, r, Round(210 * heat) << 24 | (vivid ? 0xFFFFFF : acc), 1.6 * z)
-            }
+            bt := IsObject(Ui) && Ui.HasProp("btn") && Ui.btn.Has(ctl) ? Ui.btn[ctl] : "", heat := bt ? bt.heat : 0, base := bt ? Skin.Mix(bt.col, bt.hover, heat) : col[2], T := Skin.T, acc := Skin.Num(T.acc)
+            go := !k.HasProp("raw") && bt && bt.col = "1E7A52"          ; the main button, or the choice that's on: in the theme's colour
+            if k.HasProp("nav") {
+                if (k.on || heat)
+                    GFill(gr, Argb(T.btn, k.on ? 255 : Round(150 * heat)), 0, 0, w, h)
+                GText(gr, k.icon, 8 * z, 0, 20 * z, h, k.on ? 0xFF000000 | acc : 0xFF000000 | Skin.Mix(T.dim, T.txt, heat), 16 * z, Skin.icons)
+            } else if !k.HasProp("plain")
+                GFill(gr, 0xFF000000 | (go ? Skin.Mix(acc, Skin.Lite(acc, acc = 0xFFFFFF ? -0.18 : 0.22), heat) : base), 0, 0, w, h)
             DllCall("gdiplus\GdipDeleteGraphics", "ptr", gr), DllCall("GdiFlush"), DllCall("SetBkMode", "ptr", s.dc, "int", 1), old := DllCall("SelectObject", "ptr", s.dc, "ptr", SendMessage(0x31, 0, 0, ctl), "ptr")
             Say_(t_, x1, x2, how) => (q := Buffer(16), NumPut("int", Round(x1), "int", 0, "int", Round(x2), "int", h, q), DllCall("DrawTextW", "ptr", s.dc, "wstr", t_, "int", -1, "ptr", q, "uint", how))
             if k.HasProp("nav")
-                Say_(k.icon, 10 * z, 42 * z, 0x125), Say_(k.name, 50 * z, w, 0x124)
+                Say_(k.name, 33 * z, w, 0x124)
             else if k.HasProp("plain")
-                q := Buffer(16), NumPut("int", Round(6 * z), "int", Round(3 * z), "int", w, "int", h, q), DllCall("DrawTextW", "ptr", s.dc, "wstr", txt, "int", -1, "ptr", q, "uint", 0)
-            else
-                Say_(txt, 0, w, 0x125)
+                q := Buffer(16), NumPut("int", 0, "int", Round(2 * z), "int", w, "int", h, q), DllCall("DrawTextW", "ptr", s.dc, "wstr", txt, "int", -1, "ptr", q, "uint", 0)
+            else {
+                if go
+                    c := Skin.Num(T.on), DllCall("SetTextColor", "ptr", s.dc, "uint", (c & 255) << 16 | c & 0xFF00 | c >> 16)
+                Say_(Skin.Calm(txt), 0, w, 0x125)
+            }
             DllCall("SelectObject", "ptr", s.dc, "ptr", old)
         }
         DllCall("BitBlt", "ptr", dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", s.dc, "int", 0, "int", 0, "uint", 0xCC0020), Skin.Free(s)
@@ -3134,7 +3132,7 @@ BackDraw(gr, W, x, y, wide, h) {
     DllCall("BitBlt", "ptr", dc, "int", 0, "int", 0, "int", Round(wide * W.z) + 1, "int", Round(h * W.z) + 1, "ptr", b.dc, "int", Round(x * W.z), "int", Round((y + W.dy) * W.z), "uint", 0xCC0020), DllCall("gdiplus\GdipReleaseDC", "ptr", gr, "ptr", dc)
 }
 GShape(x, y, w, h, r) {
-    DllCall("gdiplus\GdipCreatePath", "int", 0, "ptr*", &pa := 0), d := Max(0.1, Min(r * 2, w, h))
+    DllCall("gdiplus\GdipCreatePath", "int", 0, "ptr*", &pa := 0), d := 0.1      ; everything has square corners
     for a in [[x, y, 180], [x + w - d, y, 270], [x + w - d, y + h - d, 0], [x, y + h - d, 90]]
         DllCall("gdiplus\GdipAddPathArc", "ptr", pa, "float", a[1], "float", a[2], "float", d, "float", d, "float", a[3], "float", 90)
     DllCall("gdiplus\GdipClosePathFigure", "ptr", pa)
@@ -3159,26 +3157,20 @@ GGlow(gr, cx, cy, r, argb, ry := 0) {
     DllCall("gdiplus\GdipFillPath", "ptr", gr, "ptr", br, "ptr", pa), DllCall("gdiplus\GdipDeleteBrush", "ptr", br), DllCall("gdiplus\GdipDeletePath", "ptr", pa)
 }
 ; A picture that's a card itself, and one with round corners.
-PanelBack(gr, W, x, y, wide, h) => (BackDraw(gr, W, x, y, wide, h), GPill(gr, 0, 0, wide, h, 12, 0xD8000000 | Skin.Lite(Skin.T.card, 0.055), 0xD8000000 | Skin.Lite(Skin.T.card, -0.16)), GEdge(gr, 0.5, 0.5, wide - 1, h - 1, 12, 0x20FFFFFF), GClip(gr, wide, h, 12))
+PanelBack(gr, W, x, y, wide, h) => GFill(gr, Argb(Skin.T.card), 0, 0, wide, h)
 GClip(gr, wide, h, r) => (pa := GShape(0, 0, wide, h, r), DllCall("gdiplus\GdipSetClipPath", "ptr", gr, "ptr", pa, "int", 0), DllCall("gdiplus\GdipDeletePath", "ptr", pa))
-; A card: see-through glass with a light edge on top and a shadow under it. Thin ones are just lines.
-DecoCard(x, y, w, h, col, gr) {
-    if (Min(w, h) < 12)
-        return GFill(gr, Argb(col), x, y, w, h)
-    Glass(gr, x, y, w, h, Min(h, w) < 60 ? 10 : 14, col)
-}
-Glass(gr, x, y, w, h, r, col) {
-    Loop 3
-        GPill(gr, x - A_Index, y - A_Index + 3, w + A_Index * 2, h + A_Index * 2, r + A_Index, 0x12000000, 0x20000000)
-    GPill(gr, x, y, w, h, r, 0xD8000000 | Skin.Lite(col, 0.055), 0xD8000000 | Skin.Lite(col, -0.16)), GEdge(gr, x + 0.5, y + 0.5, w - 1, h - 1, r, 0x1CFFFFFF), GPill(gr, x + r, y + 0.6, w - 2 * r, 1, 0.5, 0x34FFFFFF, 0x34FFFFFF)
-}
-DecoField(x, y, w, h, col, gr) => (GPill(gr, x - 5, y - 3, w + 10, h + 6, 7, 0xFF000000 | Skin.Num(col), 0xFF000000 | Skin.Num(col)), GEdge(gr, x - 4.5, y - 2.5, w + 9, h + 5, 7, 0x30FFFFFF))
-; A popup: its colour shines in from the corner, with its sign big and faint behind the words.
-DecoPop(w, h, icon, col, gr) => (GGlow(gr, w * 0.9, h * 0.2, w * 0.7, 0x3C000000 | Skin.Num(col)), GText(gr, Chr(icon), w - h * 1.05, -h * 0.05, h * 1.1, h * 1.1, 0x10FFFFFF, h * 0.95, "Segoe UI Symbol"), GPill(gr, 0, 0, w, 4, 0.1, 0xFF000000 | Skin.Num(col), 0x60000000 | Skin.Num(col), true), GEdge(gr, 0.5, 0.5, w - 1, h - 1, 8, 0x70000000 | Skin.Num(col)))
-; The top of a page: its sign in a glowing square, a big name and what it's about.
-DecoHead(icon, txt, says, big, gr) {
-    a := Skin.Num(Skin.T.acc), GGlow(gr, 50, 42, 42, 0x70000000 | a), GPill(gr, 24, 16, 52, 52, 14, 0xFF000000 | Skin.Lite(a, 0.18), 0xFF000000 | Skin.Lite(a, -0.45)), GPill(gr, 26, 18, 48, 22, 12, 0x40FFFFFF, 0x04FFFFFF), GText(gr, Chr(icon), 24, 15, 52, 52, 0xFFFFFFFF, 31, "Segoe UI Symbol"), big ? GText(gr, Chr(icon), 440, 300, 420, 420, 0x0CFFFFFF, 360, "Segoe UI Symbol") : 0
-    GText(gr, txt, 90, 13, 700, 38, 0x90000000, 29, "Segoe UI Black", 0, 1), GText(gr, txt, 88, 11, 700, 38, 0xFFFFFFFF, 29, "Segoe UI Black", 0, 1), GText(gr, says, 90, 47, 770, 22, Argb(Skin.T.dim), 13, "Segoe UI", 0, 1)
+; A card: one flat box.
+DecoCard(x, y, w, h, col, gr) => GFill(gr, Argb(col), x, y, w, h)
+Glass(gr, x, y, w, h, r, col) => GFill(gr, Argb(col), x, y, w, h)
+DecoField(x, y, w, h, col, gr) => (GFill(gr, Argb(col), x - 5, y - 3, w + 10, h + 6), GEdge(gr, x - 4.5, y - 2.5, w + 9, h + 5, 0, 0x2CFFFFFF))
+; A popup: a line in its colour on top.
+DecoPop(w, h, icon, col, gr) => (GFill(gr, Argb(col), 0, 0, w, 4), GEdge(gr, 0.5, 0.5, w - 1, h - 1, 0, 0x30FFFFFF))
+; The top of a page: its sign, a big name and what it's about.
+DecoHead(icon, txt, says, gr) => (GText(gr, Chr(icon), 22, 16, 48, 52, Argb(Skin.T.acc), 34, Skin.icons), GText(gr, txt, 80, 12, 700, 36, 0xFFFFFFFF, 27, "Segoe UI", 0, 1), GText(gr, says, 81, 46, 770, 22, Argb(Skin.T.dim), 13, "Segoe UI", 0, 1))
+; A soft light under a button.
+GUnder(gr, x, y, w, h, col) {
+    Loop 14
+        GFill(gr, Argb(col, Round(9 - A_Index * 0.5)), x - A_Index * 1.3, y + 4 - A_Index * 0.9, w + A_Index * 2.6, h + A_Index * 1.8)
 }
 ; The places and sizes in these options, z times as big. For a font only its size.
 ZOpt(o, z, font := false, dy := 0) {
@@ -3197,36 +3189,26 @@ ZOpt(o, z, font := false, dy := 0) {
 UiZoom() {
     fit := 9
     Loop MonitorGetCount()
-        MonitorGetWorkArea(A_Index, &l, &t, &r, &b), fit := Min(fit, (r - l) * 0.75 / 1100, (b - t - 40) * 0.95 / 720)
+        MonitorGetWorkArea(A_Index, &l, &t, &r, &b), fit := Min(fit, (r - l) * 0.75 / 940, (b - t - 40) * 0.95 / 784)
     fit := Max(0.7, Min(1.5, fit))
     return UiSize = "Small" ? Max(0.65, fit * 0.8) : UiSize = "Big" ? Min(1.7, fit * 1.12) : fit
 }
 
 UiInit() {
     global Ui
-    T := Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Dark"], z := UiZoom()
+    T := Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Spotify green"], z := UiZoom()
     Ui := ZGui("-DPIScale -MaximizeBox +MinimizeBox", "Chess Player", z)
     Ui.BackColor := T.bg, Ui.btn := Map(), Ui.shown := false, Ui.T := T, Ui.col := T, Ui.nav := Map(), Ui.cur := "", Ui.page := "", Ui.mini := "", Ui.small := false, Ui.auto_ := false
     Ui.OnEvent("Close", (*) => ExitApp())
 
-    Ui.paged := true, Ui.bw := 1100, Ui.bh := 720, Skin.Root(Round(1100 * z), Round(720 * z), z, T)
+    Ui.paged := true, Ui.bw := 940, Ui.bh := 784, Skin.Root(Round(940 * z), Round(784 * z), z, T)
 
     ; the menu
-    Ui.Paint(Side_)
-    Side_(gr) {
-        a := Skin.Num(T.acc), GGrad(gr, 0, 0, 210, 720, 0, 0xB0000000 | Skin.Lite(T.card, 0.02), 0xC8000000 | Skin.Lite(T.bg, -0.5)), GGrad(gr, 209, 0, 1, 720, 0, 0x90000000 | a, 0x10FFFFFF), GGlow(gr, 40, 40, 90, 0x58000000 | a)
-        GText(gr, T.icon, 14, 12, 54, 54, 0x80000000, 42, T.iconFont), GText(gr, T.icon, 12, 9, 54, 54, 0xFF000000 | Skin.Lite(a, 0.15), 42, T.iconFont)
-        GText(gr, "CHESS", 70, 11, 136, 28, 0xFFFFFFFF, 23, "Segoe UI Black", 0, 1), GText(gr, "PLAYER", 70, 33, 100, 24, 0xFF000000 | a, 18, "Segoe UI Black", 0, 1), GText(gr, ChessVer, 154, 35, 44, 22, Argb(T.dim), 12, "Segoe UI", 0, 1)
-        Glass(gr, 10, 584, 190, 74, 12, T.card)
+    Ui.Paint((gr) => GText(gr, T.icon, 16, 10, 44, 44, Argb(T.acc), 34, T.iconFont)), x := 66
+    for b in [["home", 0xE80F, "Home", 78], ["style", 0xE945, "Play style", 101], ["gameplay", 0xE713, "Gameplay", 107], ["theme", 0xE790, "Theme", 86], ["profile", 0xE77B, "Profile", 84], ["games", 0xE768, "Games", 85], ["openings", 0xE82D, "Openings", 105], ["awards", 0xE734, "Achievements", 133], ["other", 0xE712, "Other", 80]] {
+        Ui.SetFont("s10 Bold c" T.dim, "Segoe UI")
+        c := UiBtn(Ui, x, 12, b[4], 40, b[3], NavGo.Bind(b[1]), T.card, T.btnH), Ui.nav[b[1]] := c, k := Skin.kind[c.Hwnd], k.nav := true, k.on := false, k.icon := Chr(b[2]), k.name := b[3], x += b[4] + 2
     }
-    for i, b in [["home", 0x2302, "Home"], ["style", 0x265E, "Play style"], ["gameplay", 0x2699, "Gameplay"], ["theme", 0x25D0, "Theme"], ["profile", 0x265A, "Profile"], ["games", 0x25B7, "Games"], ["openings", 0x265F, "Openings"], ["awards", 0x2606, "Achievements"], ["other", 0x2261, "Other"]] {
-        Ui.SetFont("s12 Bold c" T.dim, "Segoe UI Symbol")
-        c := UiBtn(Ui, 10, 80 + (i - 1) * 54, 190, 46, b[3], NavGo.Bind(b[1]), T.card, T.btnH), Ui.nav[b[1]] := c, k := Skin.kind[c.Hwnd], k.nav := true, k.on := false, k.icon := Chr(b[2]), k.name := b[3]
-    }
-    Ui.SetFont("s9 Bold c" T.txt, "Segoe UI")
-    Ui.lvl := UiBtn(Ui, 14, 588, 182, 46, "", NavGo.Bind("profile"), T.card, T.btnH), Skin.kind[Ui.lvl.Hwnd].plain := true
-    Ui.lvlBar := Ui.AddProgress(Format("x22 y641 w166 h7 Range0-1000 c{} Background{}", T.acc, T.line), 0)
-    Ui.SetFont("s9 Bold c" T.txt), UiBtn(Ui, 10, 670, 190, 36, "SMALL WINDOW", (*) => UiSmall(true), T.btn, T.btnH)
     HomeMake(T), MiniMake(T)
     UiStats(), UiMode(), UiQueue(), UiRun(), UiBoard(), ClockShow(), LevelShow(), PageShow(Ui.home)
     if Locked()
@@ -3234,7 +3216,7 @@ UiInit() {
     UiStatus(Brd.w ? "Ready. Press " T.go " when a bot game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
     OnMessage(0x201, UiDrag), OnMessage(0x200, UiHover), OnMessage(0x204, DrawStart), OnMessage(0x201, DrawClear), OnMessage(0x3, PanelMoved)
 
-    Ui.Show(Format("Hide w{} h{}", Round(1100 * z), Round(720 * z))), WinGetPos(, , &ww, &wh, Ui.Hwnd)
+    Ui.Show(Format("Hide w{} h{}", Round(940 * z), Round(784 * z))), WinGetPos(, , &ww, &wh, Ui.Hwnd)
     px := IniRead(Ini, "Panel", "BigX", ""), py := IniRead(Ini, "Panel", "BigY", "")
     if !(IsInteger(px) && IsInteger(py) && OnScreen(px, py, ww)) {
         MonitorGetWorkArea(MonitorGetPrimary(), &l, &t_, &r, &b_), px := l + (r - l - ww) // 2, py := t_ + Max(0, (b_ - t_ - wh) // 2)
@@ -3259,13 +3241,13 @@ UiLit(c, on) {
 ; ---------------------------------------------------------------- pages
 PageStart(name, w, h, top := 0) {
     h += top, z := Ui.z * Min(880 / w, 720 / h, 1.4)
-    g := ZGui("-Caption -DPIScale +Parent" Ui.Hwnd, "Chess Player - " name, z), g.BackColor := Ui.T.bg, g.name := name, g.bw := w, g.bh := h, g.paged := true, g.dy := top, g.ox := Round(212 * Ui.z + (888 * Ui.z - Round(w * z)) / 2), g.oy := Round((720 * Ui.z - Round(h * z)) / 2)
+    g := ZGui("-Caption -DPIScale +Parent" Ui.Hwnd, "Chess Player - " name, z), g.BackColor := Ui.T.bg, g.name := name, g.bw := w, g.bh := h, g.paged := true, g.dy := top, g.ox := Round((940 * Ui.z - Round(w * z)) / 2), g.oy := Round(64 * Ui.z + (720 * Ui.z - Round(h * z)) / 2)
     return g
 }
 PageShow(W) {
     old := Ui.cur, Ui.cur := W, Ui.page := W.name, z := Ui.z, k := Map("moments", "games", "person", "profile", "login", "profile", "edit", "profile", "admin", "profile")
     ww := Round(W.bw * W.z), hh := Round(W.bh * W.z), top := k.Has(W.name) ? k[W.name] : W.name
-    W.Show(Format("x{} y{} w{} h{} NoActivate", Round(212 * z + (888 * z - ww) / 2), Round((720 * z - hh) / 2), ww, hh))
+    W.Show(Format("x{} y{} w{} h{} NoActivate", W.ox, W.oy, ww, hh))
     if (IsObject(old) && old != W) {
         if (old = Ui.home)
             old.Hide()
@@ -3311,45 +3293,35 @@ HomeMake(T) {
     W := Ui.home := PageStart("home", 880, 720), Ui.hot := Map()
     W.Paint(Look_)
     Look_(gr) {
-        a := Skin.Num(T.acc), Glass(gr, 16, 12, 848, 52, 14, T.card), GPill(gr, 28, 26, 5, 24, 2.5, 0xFF000000 | Skin.Lite(a, 0.3), 0xFF000000 | a)
-        GGlow(gr, 280, 340, 380, 0x34000000 | a), Glass(gr, 14, 74, 532, 532, 16, T.line), Glass(gr, 556, 74, 308, 172, 14, T.card)
-        GPill(gr, 568, 184, 138, 52, 9, 0x264DF0A0, 0x0C4DF0A0), GEdge(gr, 568.5, 184.5, 137, 51, 9, 0x504DF0A0), GPill(gr, 714, 184, 138, 52, 9, 0x26FF6B6B, 0x0CFF6B6B), GEdge(gr, 714.5, 184.5, 137, 51, 9, 0x50FF6B6B)
+        for c in [[564, 84, 292, 100], [564, 192, 142, 56], [714, 192, 142, 56], [564, 256, 292, 162]]
+            GFill(gr, Argb(T.card), c*)
+        if !Gm.running
+            GUnder(gr, 564, 610, 292, 90, T.acc)
     }
-    W.SetFont("s12 Bold c" T.txt, "Segoe UI"), Ui.status := W.AddText("x44 y16 w808 h44 +0xD", ""), Skin.kind[Ui.status.Hwnd] := {k: "say", win: W}
+    W.SetFont("s12 Bold c" T.txt, "Segoe UI"), Ui.status := W.AddText("x24 y20 w832 h50 +0xD", ""), Skin.kind[Ui.status.Hwnd] := {k: "say", win: W}
     Ui.boardPic := W.AddPicture("x24 y84 w512 h512")
 
-    W.SetFont("s9 Bold c" T.dim), Ui.evalLbl := W.AddText("x572 y84 w276 h18", "WIN CHANCE")
-    W.SetFont("s32 Bold c" T.txt, "Segoe UI Black"), Ui.eval := W.AddText("x570 y98 w280 h58", "50%")
-    Ui.bar := W.AddProgress("x572 y161 w276 h12 Range0-1000 cF2F2F2 Background2A2E38", 500)
-    W.SetFont("s8 Bold c4DF0A0", "Segoe UI"), W.AddText("x578 y188 w124 h16", "YOUR BEST")
-    W.SetFont("s8 Bold cFF6B6B"), W.AddText("x724 y188 w124 h16", "THEIR BEST")
-    W.SetFont("s15 Bold c4DF0A0", "Consolas"), Ui.best := W.AddText("x577 y204 w126 h28", "-")
-    W.SetFont("s15 Bold cFF6B6B"), Ui.theirs := W.AddText("x723 y204 w126 h28", "-")
-    W.SetFont("s9 Bold c" T.dim, "Segoe UI"), W.AddText("x562 y256 w120 h18", "MOVES"), W.SetFont("s12 Bold c" T.txt), Ui.clock := W.AddText("x694 y251 w162 h23 Right", ""), Ui.clock.col := ""
-    W.SetFont("s12 Norm c" T.txt, "Consolas"), Ui.moves := W.AddEdit("x566 y282 w290 h188 ReadOnly -E0x200 -VScroll Background" T.card, "")
-    W.SetFont("s12 Bold c4DF0A0", "Segoe UI"), Ui.wins := UiBtn(W, 564, 486, 92, 40, "", (*) => AddResult("Wins"), T.card, T.btnH)
-    W.SetFont("cFF6B6B"), Ui.losses := UiBtn(W, 664, 486, 92, 40, "", (*) => AddResult("Losses"), T.card, T.btnH)
-    W.SetFont("c" T.txt), Ui.draws := UiBtn(W, 764, 486, 92, 40, "", (*) => AddResult("Draws"), T.card, T.btnH)
+    W.SetFont("s9 Bold c" T.dim), Ui.evalLbl := W.AddText("x578 y93 w150 h18", "WIN CHANCE"), W.SetFont("s12 Bold c" T.txt), Ui.clock := W.AddText("x700 y90 w144 h23 Right", ""), Ui.clock.col := ""
+    W.SetFont("s30 Bold c" T.txt, "Segoe UI"), Ui.eval := W.AddText("x576 y108 w270 h54", "50%")
+    Ui.bar := W.AddProgress("x578 y166 w264 h8 Range0-1000 c" T.acc " Background" T.line, 500)
+    W.SetFont("s8 Bold c" T.dim, "Segoe UI"), W.AddText("x576 y198 w124 h16", "YOUR BEST"), W.AddText("x726 y198 w124 h16", "THEIR BEST")
+    W.SetFont("s13 Bold c" T.txt), Ui.best := W.AddText("x576 y214 w126 h28", "-"), Ui.theirs := W.AddText("x726 y214 w126 h28", "-")
+    W.SetFont("s12 Norm c" T.txt, "Consolas"), Ui.moves := W.AddEdit("x576 y265 w272 h144 ReadOnly -E0x200 -VScroll Background" T.card, "")
+    W.SetFont("s11 Bold c" T.txt, "Segoe UI"), Ui.wins := UiBtn(W, 564, 426, 92, 36, "", (*) => AddResult("Wins"), T.btn, T.btnH)
+    Ui.losses := UiBtn(W, 664, 426, 92, 36, "", (*) => AddResult("Losses"), T.btn, T.btnH), Ui.draws := UiBtn(W, 764, 426, 92, 36, "", (*) => AddResult("Draws"), T.btn, T.btnH)
     for c, which in Map(Ui.wins, "Wins", Ui.losses, "Losses", Ui.draws, "Draws")
         c.OnEvent("ContextMenu", TakeOne.Bind(which))
     TakeOne(which, *) => AddResult(which, -1)
-    W.SetFont("s10 Norm c" T.dim), Ui.streak := W.AddText("x564 y534 w292 h20", "")
-    W.SetFont("s10 Bold c" T.txt), Ui.count := W.AddText("x564 y556 w292 h20", "")
-    W.SetFont("s10 Norm c" T.dim), Ui.info := W.AddText("x564 y578 w292 h20 +0x80", "Engine starts with the first game")
+    W.SetFont("s10 Norm c" T.dim), Ui.streak := W.AddText("x564 y470 w292 h19", ""), Ui.info := W.AddText("x564 y510 w292 h20 +0x80", "Engine starts with the first game")
+    W.SetFont("s10 Bold c" T.txt), Ui.count := W.AddText("x564 y490 w292 h19", "")
+    W.SetFont("s9 Bold c" T.txt), Ui.lvl := UiBtn(W, 564, 541, 292, 38, "", NavGo.Bind("profile"), T.card, T.btnH), Skin.kind[Ui.lvl.Hwnd].plain := true
+    Ui.lvlBar := W.AddProgress(Format("x564 y582 w292 h8 Range0-1000 c{} Background{}", T.acc, T.line), 0)
 
-    W.SetFont("s17 Bold cFFFFFF"), Ui.run := UiBtn(W, 564, 616, 292, 84, "", (*) => ToggleRun(), "1E7A52", "26996A"), Skin.kind[Ui.run.Hwnd].pulse := true, SetTimer(UiPulse, 60)
+    W.SetFont("s19 Bold cFFFFFF"), Ui.run := UiBtn(W, 564, 610, 292, 90, "", (*) => ToggleRun(), "1E7A52", "26996A")
     W.SetFont("s10 Bold c" T.txt)
-    UiBtn(W, 24, 616, 122, 38, "MARK BOARD", (*) => UiMarkHelp(), T.btn, T.btnH), UiBtn(W, 154, 616, 122, 38, "HINT", (*) => NextHint(), T.btn, T.btnH)
-    Ui.auto := UiBtn(W, 284, 616, 122, 38, "AUTOMATIC", (*) => SetMode("Auto"), T.btn, T.btnH), Ui.manual := UiBtn(W, 414, 616, 122, 38, "MANUAL", (*) => SetMode("Manual"), T.btn, T.btnH)
-    Ui.queue := UiBtn(W, 24, 662, 252, 38, "", (*) => QueueToggle(), T.btn, T.btnH), UiBtn(W, 284, 662, 252, 38, "CLEAR QUEUE BUTTONS", (*) => QueueClear(), T.btn, T.btnH)
-}
-
-; The START button breathes a little while the window is in front and nothing is being played.
-UiPulse() {
-    if (!IsObject(Ui) || !Ui.HasProp("run") || Ui.page != "home" || Ui.small || Gm.running || !WinActive("ahk_id " Ui.Hwnd))
-        return
-    Skin.glow++
-    try DllCall("InvalidateRect", "ptr", Ui.run.Hwnd, "ptr", 0, "int", 0)
+    UiBtn(W, 24, 610, 122, 41, "MARK BOARD", (*) => UiMarkHelp(), T.btn, T.btnH), UiBtn(W, 154, 610, 122, 41, "HINT", (*) => NextHint(), T.btn, T.btnH)
+    Ui.auto := UiBtn(W, 284, 610, 122, 41, "AUTOMATIC", (*) => SetMode("Auto"), T.btn, T.btnH), Ui.manual := UiBtn(W, 414, 610, 122, 41, "MANUAL", (*) => SetMode("Manual"), T.btn, T.btnH)
+    Ui.queue := UiBtn(W, 24, 659, 165, 41, "", (*) => QueueToggle(), T.btn, T.btnH), UiBtn(W, 197, 659, 166, 41, "CLEAR QUEUE BUTTONS", (*) => QueueClear(), T.btn, T.btnH), UiBtn(W, 371, 659, 165, 41, "SMALL WINDOW", (*) => UiSmall(true), T.btn, T.btnH)
 }
 
 ; A setting: what it is and what it does on the left, its choices on the right.
@@ -3374,17 +3346,15 @@ Chips(W, x, y, wide, h, items, now, fn) {
     return all
 }
 PageHead(W, txt, says) {
-    static icons := Map("style", 0x265E, "gameplay", 0x2699, "theme", 0x25D0, "openings", 0x265F, "other", 0x2261, "moments", 0x2605, "profile", 0x265A, "games", 0x265B, "awards", 0x2605, "login", 0x265A)
-    W.head := DecoHead.Bind(icons.Has(W.name) ? icons[W.name] : 0x265B, txt, says, W.name = "style" || W.name = "games"), W.SetFont("s10 Norm c" Ui.T.txt, "Segoe UI")
+    static icons := Map("style", 0xE945, "gameplay", 0xE713, "theme", 0xE790, "openings", 0xE82D, "other", 0xE712, "moments", 0xE734, "profile", 0xE77B, "games", 0xE768, "awards", 0xE734, "login", 0xE77B)
+    W.head := DecoHead.Bind(icons.Has(W.name) ? icons[W.name] : 0xE77B, txt, says), W.SetFont("s10 Norm c" Ui.T.txt, "Segoe UI")
 }
 
-; A card you can pick. The one that's on glows.
+; A card you can pick. The one that's on has a line around it.
 Tile_(gr, wide, h, on) {
-    a := Skin.Num(Ui.T.acc)
+    GFill(gr, Argb(on ? Ui.T.btn : Ui.T.card), 0, 0, wide, h)
     if on
-        GPill(gr, 1, 1, wide - 2, h - 2, 13, 0xFF000000 | Skin.Mix(Ui.T.card, a, 0.52), 0xFF000000 | Skin.Mix(Ui.T.card, a, 0.16)), GGlow(gr, wide / 2, 0, wide * 0.6, 0x50000000 | Skin.Lite(a, 0.3), h * 0.7), GEdge(gr, 1.5, 1.5, wide - 3, h - 3, 13, 0xFF000000 | a, 2)
-    else
-        GPill(gr, 1, 1, wide - 2, h - 2, 13, 0xE0000000 | Skin.Lite(Ui.T.card, 0.07), 0xE0000000 | Skin.Lite(Ui.T.card, -0.18)), GEdge(gr, 1.5, 1.5, wide - 3, h - 3, 13, 0x22FFFFFF)
+        GEdge(gr, 1, 1, wide - 2, h - 2, 0, Argb(Ui.T.acc), 2)
 }
 
 ; ---------------------------------------------------------------- page: play style
@@ -3406,7 +3376,7 @@ StylePage() {
     Card_(x, y, wide, h, icon, name, says, on, fn, tall) {
         p := W.AddPicture(Format("x{} y{} w{} h{}", x, y, wide, h)), bg := GBegin(wide, h, W.z), gr := bg[2]
         BackDraw(gr, W, x, y, wide, h), Tile_(gr, wide, h, on)
-        ink := on ? 0xFFFFFFFF : Argb(T.txt), soft := on ? 0xFFD5F5E6 : Argb(T.dim)
+        ink := on ? 0xFFFFFFFF : Argb(T.txt), soft := on ? 0xFFD8D8DE : Argb(T.dim)
         if tall
             GText(gr, Chr(icon), 0, 14, wide, 70, on ? 0xFFFFFFFF : Argb(T.acc), 50, "Segoe UI Symbol"), GText(gr, name, 0, 88, wide, 26, ink, 18), GText(gr, says, 10, 114, wide - 20, 44, soft, 12)
         else
@@ -3484,24 +3454,24 @@ ThemePage() {
         BackDraw(gr, W, x, y, wide, h), Tile_(gr, wide, h, on), draw(gr)
         GText(gr, (on ? Chr(0x2714) " " : "") name, 2, h - 28, wide - 4, 24, on ? 0xFFFFFFFF : Argb(T.txt), 13, "Segoe UI Symbol"), GEnd(p, bg), p.OnEvent("Click", fn)
     }
-    Lab(84, "WINDOW")
+    Lab(84, "APP")
     for i, name in ThemeOrder
-        Tile(24 + (i - 1) * 210, 108, 202, 132, name, name = UiTheme, Theme_.Bind(name), DrawTheme_.Bind(Themes[name]))
-    Lab(256, "BOARD")
+        Tile(24 + Mod(i - 1, 5) * 168, 106 + (i - 1) // 5 * 104, 160, 97, name, name = UiTheme, Theme_.Bind(name), DrawTheme_.Bind(Themes[name]))
+    Lab(318, "BOARD")
     for i, name in ["Theme", "Wood", "Green", "Blue", "Purple", "Pink", "Ice", "Night", "Lava"]
-        Tile(24 + (i - 1) * 93, 280, 87, 104, name, name = BoardLook, Skin_.Bind("BoardLook", name), DrawBoard_.Bind(name))
-    Lab(400, "PIECES")
+        Tile(24 + (i - 1) * 93, 340, 87, 102, name, name = BoardLook, Skin_.Bind("BoardLook", name), DrawBoard_.Bind(name))
+    Lab(452, "PIECES")
     for i, name in ["Classic", "Gold and silver", "Fire and ice", "Neon", "Candy", "Wood", "Ghost"]
-        Tile(24 + (i - 1) * 119.6, 424, 113, 124, name, name = PieceLook, Skin_.Bind("PieceLook", name), DrawPieces_.Bind(name))
-    RowMake(W, 570, "Window size", "It already fits itself to your screen."), Chips(W, 356, 585, 484, 36, ["Small", "Normal", "Big"], UiSize = "Small" ? 1 : UiSize = "Big" ? 3 : 2, (i) => UiSet("Size", ["Small", "Normal", "Big"][i]))
-    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), W.AddText("x25 y654 w830 h20", "Your boards, GIFs and share cards use these skins too.")
+        Tile(24 + (i - 1) * 119.6, 474, 113, 118, name, name = PieceLook, Skin_.Bind("PieceLook", name), DrawPieces_.Bind(name))
+    RowMake(W, 602, "Window size", "It already fits itself to your screen."), Chips(W, 356, 617, 484, 36, ["Small", "Normal", "Big"], UiSize = "Small" ? 1 : UiSize = "Big" ? 3 : 2, (i) => UiSet("Size", ["Small", "Normal", "Big"][i]))
+    W.SetFont("s9 Norm c" T.dim, "Segoe UI"), W.AddText("x25 y678 w830 h20", "Your boards, GIFs and share cards use these skins too.")
     DrawTheme_(t_, gr) {
-        GFill(gr, Argb(t_.bg), 12, 12, 178, 88), GFill(gr, Argb(t_.card), 12, 12, 44, 88), GFill(gr, Argb(t_.acc), 18, 22, 32, 6)
-        Loop 4
-            GFill(gr, Argb(t_.btnH), 18, 26 + A_Index * 14, 32, 6)
+        GFill(gr, Argb(t_.bg), 10, 10, 140, 60), GFill(gr, Argb(t_.acc), 16, 15, 7, 5)
+        Loop 5
+            GFill(gr, Argb(A_Index = 1 ? t_.btnH : t_.btn), 12 + A_Index * 17, 15, 14, 5)
         Loop 16
-            n := A_Index - 1, GFill(gr, Argb(Mod(Mod(n, 4) + n // 4, 2) ? t_.dark : t_.light), 66 + Mod(n, 4) * 18, 20 + n // 4 * 18, 18, 18)
-        GFill(gr, Argb(t_.txt), 148, 24, 34, 6), GFill(gr, Argb(t_.dim), 148, 36, 26, 5), GFill(gr, 0xFF1E7A52, 148, 76, 34, 16)
+            n := A_Index - 1, GFill(gr, Argb(Mod(Mod(n, 4) + n // 4, 2) ? t_.dark : t_.light), 16 + Mod(n, 4) * 10, 25 + n // 4 * 10, 10, 10)
+        GFill(gr, Argb(t_.card), 62, 25, 82, 26), GFill(gr, Argb(t_.txt), 67, 30, 24, 7), GFill(gr, Argb(t_.line), 67, 43, 72, 3), GFill(gr, Argb(t_.acc), 67, 43, 50, 3), GFill(gr, Argb(t_.acc), 62, 55, 82, 10)
     }
     DrawBoard_(name, gr) {
         was := BoardLook, BoardLook := name, c := BoardSkin(T), BoardLook := was
@@ -3545,8 +3515,8 @@ MiniMake(T) {
     M.SetFont("s11 Bold c" T.txt, "Segoe UI Symbol"), UiBtn(M, 324, 12, 40, 30, Chr(0x2197), (*) => UiSmall(false), T.btn, T.btnH)
     M.SetFont("s20 Bold c" T.txt, "Segoe UI"), M.eval := M.AddText("x16 y54 w120 h38", "50%")
     M.SetFont("s8 Bold c" T.dim), M.AddText("x140 y56 w110 h15", "YOUR BEST"), M.AddText("x254 y56 w110 h15", "THEIR BEST")
-    M.SetFont("s12 Bold c4DF0A0", "Consolas"), M.best := M.AddText("x140 y70 w112 h24", "-"), M.SetFont("cFF6B6B"), M.theirs := M.AddText("x254 y70 w112 h24", "-")
-    M.bar := M.AddProgress("x16 y98 w348 h8 Range0-1000 cF2F2F2 Background2A2E38", 500)
+    M.SetFont("s12 Bold c" T.txt), M.best := M.AddText("x140 y70 w112 h24", "-"), M.theirs := M.AddText("x254 y70 w112 h24", "-")
+    M.bar := M.AddProgress("x16 y98 w348 h8 Range0-1000 c" T.acc " Background" T.line, 500)
     M.SetFont("s10 Bold c" T.txt, "Segoe UI"), UiBtn(M, 16, 116, 90, 38, "HINT", (*) => NextHint(), T.btn, T.btnH), M.mode := UiBtn(M, 112, 116, 110, 38, "", (*) => SetMode(PlayMode = "Auto" ? "Manual" : "Auto"), T.btn, T.btnH)
     M.run := UiBtn(M, 228, 116, 136, 38, "", (*) => ToggleRun(), "1E7A52", "26996A"), M.w := Round(380 * M.z), M.h := Round((ClockMins ? 196 : 168) * M.z)
     M.SetFont("s12 Bold c" T.txt), M.clock := M.AddText("x16 y162 w348 h24 Center", ""), M.clock.col := ""
@@ -3733,6 +3703,7 @@ UiRun() {
             x.Value := Chr(0x25B6) "  " Ui.T.go, b.col := "1E7A52", b.hover := "26996A"
         x.Opt("Background" b.col), x.Redraw()
     }
+    Ui.home.dirty := true, DllCall("RedrawWindow", "ptr", Ui.home.Hwnd, "ptr", 0, "ptr", 0, "uint", 0x45)      ; START shines, STOP doesn't
     if (!Gm.running && !Gm.loop && Ui.small && Ui.auto_)        ; it only got small because it was in the way
         UiSmall(false)
 }
@@ -3935,7 +3906,7 @@ GuestGone() {
 LastOpen(*) {
     global GameWin
     LoadLast()
-    T := IsObject(Ui) ? Ui.T : Themes["Dark"], g := LastG
+    T := IsObject(Ui) ? Ui.T : Themes["Spotify green"], g := LastG
     W := PageStart("games", 716, 564, 62), PageHead(W, "Games", "Your last games, move by move.")
     GameWin := W, W.T := T, W.at := 0
     W.BackColor := T.bg
@@ -4313,7 +4284,7 @@ AwardsOpen(*) {
     Award_(x, y, on, name, says, gr) {
         Glass(gr, x, y, 324, 45, 11, T.card)
         if on
-            GPill(gr, x, y, 324, 45, 11, 0x38FFC83D, 0x04FFC83D, true), GEdge(gr, x + 0.5, y + 0.5, 323, 44, 11, 0x70FFC83D), GGlow(gr, x + 25, y + 22, 26, 0x70FFC83D)
+            GPill(gr, x, y, 324, 45, 11, 0x38FFC83D, 0x04FFC83D, true), GEdge(gr, x + 0.5, y + 0.5, 323, 44, 11, 0x70FFC83D)
         GText(gr, Chr(on ? 0x2605 : 0x2606), x + 5, y, 40, 44, on ? 0xFFFFC83D : Argb(T.dim, 90), 27, "Segoe UI Symbol"), GText(gr, name, x + 50, y + 4, 268, 20, Argb(on ? "FFFFFF" : T.dim), 14, , 0, 1), GText(gr, says, x + 50, y + 23, 268, 17, Argb(T.dim, on ? 255 : 150), 11, , 0, 1)
     }
     PageShow(g)
@@ -4808,7 +4779,7 @@ OpeningsPage(side := 1, page := 1, *) {
         W.AddText(Format("x24 y{} w832 h42 Background{}", y, T.card))
         W.SetFont("s11 Bold c" T.txt, "Segoe UI"), W.AddText(Format("x42 y{} w280 h24 BackgroundTrans", y + 10), o.name)
         W.SetFont("s10 Norm c" T.dim), W.AddText(Format("x326 y{} w230 h22 BackgroundTrans", y + 11), o.w " won, " o.l " lost" (o.d ? ", " o.d " drew" : ""))
-        W.AddProgress(Format("x566 y{} w210 h10 Range0-1000 c4DF0A0 Background{}", y + 16, T.line), Round(1000 * o.w / o.n))
+        W.AddProgress(Format("x566 y{} w210 h10 Range0-1000 c{} Background{}", y + 16, T.acc, T.line), Round(1000 * o.w / o.n))
         W.SetFont("s11 Bold c" T.txt), W.AddText(Format("x784 y{} w60 h24 Right BackgroundTrans", y + 10), Round(100 * o.w / o.n) "%")
     }
     if (pages > 1) {
@@ -5345,7 +5316,7 @@ LevelShow() {
     if (!IsObject(Ui) || !Ui.HasProp("lvl"))
         return
     xp := XpNow(), l := LevelOf(xp), a := XpFor(l), b := XpFor(l + 1)
-    Ui.lvl.Value := "  Level " l "  " Chr(0xB7) "  " StrReplace(TitleFor(Net.id, xp), "&", "&&") "`n  " (BoostOn() ? "2x XP  " Chr(0xB7) "  " : "") (Gm.HasProp("gain") && Gm.gain ? "+" Gm.gain " XP" : (b - xp) " XP to go")
+    Ui.lvl.Value := "Level " l "  " Chr(0xB7) "  " StrReplace(TitleFor(Net.id, xp), "&", "&&") "`n" (BoostOn() ? "2x XP  " Chr(0xB7) "  " : "") (Gm.HasProp("gain") && Gm.gain ? "+" Gm.gain " XP" : (b - xp) " XP to go")
     Ui.lvlBar.Value := Round(1000 * (xp - a) / (b - a))
 }
 
@@ -6230,7 +6201,7 @@ Bolt(gr, x1, y1, x2, y2, col, thick, bits := 9) {
 
 ; The popup's picture.
 TellDraw(gr, W, H, kind, txt, size := 15) {
-    T := Ui.T, k := TellKinds()[kind + 1], GGrad(gr, 0, 0, W, H, 0, 0xFF000000 | Skin.Lite(T.card, 0.04), 0xFF000000 | Skin.Lite(T.bg, -0.2)), GGlow(gr, W * 0.9, H, W * 0.6, 0x60000000 | Skin.Num(k[2])), GText(gr, Chr(k[3]), W - 130, H - 118, 130, 130, 0x14FFFFFF, 110, "Segoe UI Symbol")
+    T := Ui.T, k := TellKinds()[kind + 1], GFill(gr, Argb(T.card), 0, 0, W, H), GText(gr, Chr(k[3]), W - 130, H - 118, 130, 130, 0x14FFFFFF, 110, "Segoe UI Symbol")
     DllCall("gdiplus\GdipSetSmoothingMode", "ptr", gr, "int", 3)            ; no soft edges here, they show as stripes
     Loop 48
         GFill(gr, Argb(k[2], 170 - A_Index * 3), (A_Index - 1) * W / 48, 0, W / 48, 46)
@@ -6346,7 +6317,7 @@ AdminPage() {
             GText(gr, boom.txt, 118 + x + 4, 5, 700, 104, Round(a * 0.7) << 24, big, "Segoe UI Black"), GText(gr, boom.txt, 118 + x, 0, 700, 104, a << 24 | c, big, "Segoe UI Black")
         } else {
             GText(gr, "ADMIN PANEL", 124, 23, 460, 46, 0xD0000000, 40, "Segoe UI Black", 0, 1), GText(gr, "ADMIN PANEL", 120, 19, 460, 46, 0xFFFFFFFF, 40, "Segoe UI Black", 0, 1), GText(gr, "You run this place, " Net.user ".", 124, 66, 460, 24, 0xFFFFD98A, 15, , 0, 1)
-            a := Round(120 + 100 * Sin(tick / 9)), GRound(gr, 0xB0000000, 676, 34, 132, 36, 18), GFill(gr, a << 24 | 0xFF3B30, 688, 43, 18, 18, true), GFill(gr, 0xFFFF5A3C, 692, 47, 10, 10, true), GText(gr, "OWNER", 712, 34, 92, 36, 0xFFFFFFFF, 16)
+            a := Round(120 + 100 * Sin(tick / 9)), GRound(gr, 0xB0000000, 676, 34, 132, 36, 0.1), GFill(gr, a << 24 | 0xFF3B30, 688, 43, 18, 18, true), GFill(gr, 0xFFFF5A3C, 692, 47, 10, 10, true), GText(gr, "OWNER", 712, 34, 92, 36, 0xFFFFFFFF, 16)
         }
         GFill(gr, 0xFFFF8A1E, 0, 109, 832, 3)
     }
@@ -6354,7 +6325,7 @@ AdminPage() {
         local i, b, x
         BackDraw(gr, W, 24, 136, 832, 60)
         for i, b in [["PLAYERS", "3C8CE7", 0x265F], ["ONLINE NOW", "4DF0A0", 0x25CF], ["PLAYING NOW", "FF7A3C", 0x265E], ["GAMES PLAYED", "E3B23C", 0x265C], ["NEW THIS WEEK", "B07CFF", 0x2605]] {
-            x := (i - 1) * 168, GRound(gr, Argb(b[2], 60), x, 0, 160, 60, 9), GRound(gr, Argb(T.card), x + 1, 1, 158, 58, 8), GFill(gr, Argb(b[2]), x + 14, 58, 132, 2)
+            x := (i - 1) * 168, GRound(gr, Argb(b[2], 60), x, 0, 160, 60, 0.1), GRound(gr, Argb(T.card), x + 1, 1, 158, 58, 0.1), GFill(gr, Argb(b[2]), x + 14, 58, 132, 2)
             GText(gr, Chr(b[3]), x + 112, 6, 44, 46, Argb(b[2], i = 2 ? Round(150 + 100 * Sin(tick / 9)) : 130), 32, "Segoe UI Symbol")
             GText(gr, String(Round(shown[i])), x + 16, 3, 110, 34, Argb(T.txt), 26, , 0, 1), GText(gr, b[1], x + 16, 37, 130, 16, Argb(T.dim), 10, , 0, 1)
         }
@@ -6560,7 +6531,7 @@ AdminPage() {
             GText(gr, s.name (x.crowns ? "  " Chr(0x265B) (x.crowns > 1 ? x.crowns : "") : ""), 104, 10, 290, 32, IsGold(s.id) ? 0xFFFFC93C : 0xFFFFFFFF, 24, "Segoe UI Symbol", 0, 1)
             GText(gr, s.out ? "Kicked. Can't log in." : "Level " l "  " Chr(0xB7) "  " TitleFor(s.id, s.xp), 104, 42, 290, 18, 0xFFE4E8F2, 13, , 0, 1)
             if !s.out
-                GRound(gr, 0x90000000, 104, 65, 284, 9, 4), GRound(gr, Argb(T.acc), 104, 65, Max(9, 284 * k), 9, 4), GText(gr, s.xp " XP", 104, 78, 120, 18, 0xFFE4E8F2, 12, , 0, 1), GText(gr, s.w (s.w = 1 ? " win" : " wins") "  " Chr(0xB7) "  " x.week " XP this week", 200, 78, 188, 18, 0xFFE4E8F2, 12, , 2, 1)
+                GRound(gr, 0x90000000, 104, 65, 284, 9, 0.1), GRound(gr, Argb(T.acc), 104, 65, Max(1, 284 * k), 9, 0.1), GText(gr, s.xp " XP", 104, 78, 120, 18, 0xFFE4E8F2, 12, , 0, 1), GText(gr, s.w (s.w = 1 ? " win" : " wins") "  " Chr(0xB7) "  " x.week " XP this week", 200, 78, 188, 18, 0xFFE4E8F2, 12, , 2, 1)
         } else
             PanelBack(gr, W, 452, 206, 404, 104), GText(gr, Chr(0x265F), 14, 14, 76, 76, Argb(T.dim, 110), 56, "Segoe UI Symbol"), GText(gr, "Nobody picked", 104, 26, 290, 28, Argb(T.txt), 20, , 0, 1), GText(gr, "Click a player in the list.", 104, 54, 290, 20, Argb(T.dim), 13, , 0, 1)
         GEnd(card, bg)
@@ -6935,7 +6906,7 @@ UiSet(key, val) {
         case "ThinkMax": ThinkMax := val
         case "Skill": SkillLevel := val
         case "Drag": DragMoves := val
-        case "Theme": UiTheme := val
+        case "Theme": UiTheme := val, IniWrite(1, Ini, "Settings", "Look56")
         case "Size": UiSize := val
         case "MouseSpeed": MouseSpeed := val
         case "Learn": LearnOn := val
@@ -7018,13 +6989,11 @@ UiShow(s, mate, depth, mine, theirs) {
     else
         pct := Round(Chance(s) * 10), txt := Max(1, Min(99, Round(pct / 10))) "%"
     for x in [Ui.eval, Ui.mini.eval]
-        x.SetFont("c" ((mate ? s > 0 : s > 30) ? Ui.col.acc : (mate ? s < 0 : s < -30) ? "FF6B6B" : Ui.col.txt))
+        x.SetFont("c" ((mate ? s < 0 : s < -30) ? "FF6B6B" : Ui.col.txt))
     Ui.eval.Value := txt, Ui.mini.eval.Value := txt
     Ui.evalLbl.Value := "WIN CHANCE" (depth ? "  " Chr(0xB7) "  D" depth : "")
     Ui.best.Value := Ui.mini.best.Value := mine = "" ? "-" : UiMoveText(mine)
     Ui.theirs.Value := Ui.mini.theirs.Value := theirs = "" ? "-" : UiMoveText(theirs)
-    for x in [Ui.bar, Ui.mini.bar]
-        x.Opt(Gm.my = "w" ? "cF2F2F2 Background2A2E38" : "c2A2E38 BackgroundF2F2F2")
     Ui.bar.Value := pct, Ui.mini.bar.Value := pct
     UiBoard()
 }
