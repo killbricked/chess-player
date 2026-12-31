@@ -1,3 +1,4 @@
-5.6
-68836acb624430368e547db2f3464efcbb10e7c885aa3630a95b5ab7da3987fc
-A clean dark look for every page, the menu on top, and 6 new themes.
+5.7.2
+c09e911e9633a865266fd4567441f4f033c53ab0041184e48a4635a9816d67c9
+Full screen, and updates now list all you missed. 5.6: clean dark look, menu on top, 6 themes. 5.4: owner gifts like XP and crowns.
+5.7.2|Full screen: press the square button at the top right. And if you skip updates, this popup now shows what was new in each one.

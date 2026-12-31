@@ -24,7 +24,7 @@ DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 CoordMode "Mouse", "Screen"
 CoordMode "ToolTip", "Screen"
 UpdateNews := "https://api.github.com/repos/killbricked/chess-player/commits/main"      ; says which upload is the newest  (empty = goes straight to UpdateFrom)
-ChessVer := "5.6"
+ChessVer := "5.7.2"
 PieceSet := [1, 1]                                              ; which drawing of the pieces white and black wear
 UpdateFrom := "https://raw.githubusercontent.com/killbricked/chess-player/main/"      ; where new versions are put, ending in /  (empty = never looks)
 Ini := A_ScriptDir "\Chess Player.ini"
@@ -56,7 +56,7 @@ StreamOn := Number(IniRead(Ini, "Settings", "Stream", 1))     ; 1 = others can s
 HintMode := Number(IniRead(Ini, "Settings", "Hints", 2))     ; 1 = piece first, 2 = whole move, 3 = nothing until F8
 Extras := Number(IniRead(Ini, "Settings", "Extras", 3))      ; 1 = danger warning, 2 = move ratings, 3 = both, 0 = none
 MouseSpeed := Number(IniRead(Ini, "Settings", "MouseSpeed", 2))
-UiSize := IniRead(Ini, "Settings", "Size", "Normal")
+UiSize := IniRead(Ini, "Settings", "Size", "Normal"), UiFull := Number(IniRead(Ini, "Settings", "Full", 0))      ; 1 = it fills the screen
 Fun := Number(IniRead(Ini, "Settings", "Fun", 3))            ; 1 or 3 = trash talk (2 was sounds, they are gone)
 LastG := "", GameWin := "", ProWin := "", GamesIni := A_ScriptDir "\Chess Games.ini", MomIni := A_ScriptDir "\Chess Moments.ini"
 BigWin := Number(IniRead(Ini, "Settings", "BigWin", 1))     ; the big CHECKMATE on the screen
@@ -3194,17 +3194,40 @@ UiZoom() {
     return UiSize = "Small" ? Max(0.65, fit * 0.8) : UiSize = "Big" ? Min(1.7, fit * 1.12) : fit
 }
 
+; How much room a window that fills the screen has inside: [wide, high]. The screen is the one the window was on.
+FullRoom() {
+    n := MonitorGetPrimary(), px := IniRead(Ini, "Panel", "BigX", ""), py := IniRead(Ini, "Panel", "BigY", "")
+    if (IsInteger(px) && IsInteger(py))
+        Loop MonitorGetCount()
+            MonitorGet(A_Index, &l, &t, &r, &b), n := px + 100 >= l && px + 100 < r && py + 20 >= t && py + 20 < b ? A_Index : n
+    MonitorGetWorkArea(n, &l, &t, &r, &b)
+    return [r - l, b - t - SysGet(4)]
+}
+; To the full screen or back. Everything is drawn anew in the new size, on the page that was open.
+FullSwap(on) {
+    global UiFull
+    if (!IsObject(Ui) || Ui.small || on = !!UiFull)
+        return
+    if GetKeyState("LButton", "P")                              ; still being dragged off the top
+        return SetTimer(FullSwap.Bind(on), -60)
+    page := Ui.page, UiFull := on ? 1 : 0, IniWrite(UiFull, Ini, "Settings", "Full"), said := Ui.status.Value, UiRebuild(), page = "home" ? UiStatus(said) : NavGo(page)
+}
+; Back on the screen the way it was: a full window stays full.
+UiBack() => UiFull ? DllCall("ShowWindow", "ptr", Ui.Hwnd, "int", 8) : Ui.Show("NoActivate")
+
 UiInit() {
     global Ui
-    T := Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Spotify green"], z := UiZoom()
-    Ui := ZGui("-DPIScale -MaximizeBox +MinimizeBox", "Chess Player", z)
+    T := Themes.Has(UiTheme) ? Themes[UiTheme] : Themes["Spotify green"], z := UiZoom(), wide := Round(940 * z), high := Round(784 * z), was := [wide, high]
+    if UiFull                                                   ; as big as the screen it's on lets it be, in the middle
+        room := FullRoom(), wide := room[1], high := room[2], z := Min(wide / 940, high / 784)
+    Ui := ZGui("-DPIScale +MaximizeBox +MinimizeBox", "Chess Player", z), Ui.padX := Max(0, (wide - 940 * z) / 2), Ui.padY := Max(0, (high - 784 * z) / 2)
     Ui.BackColor := T.bg, Ui.btn := Map(), Ui.shown := false, Ui.T := T, Ui.col := T, Ui.nav := Map(), Ui.cur := "", Ui.page := "", Ui.mini := "", Ui.small := false, Ui.auto_ := false
-    Ui.OnEvent("Close", (*) => ExitApp())
+    Ui.OnEvent("Close", (*) => ExitApp()), Ui.OnEvent("Size", (g, how, *) => how != -1 && g.shown && !Ui.small && (how = 1) != !!UiFull ? SetTimer(FullSwap.Bind(how = 1), -10) : 0)
 
-    Ui.paged := true, Ui.bw := 940, Ui.bh := 784, Skin.Root(Round(940 * z), Round(784 * z), z, T)
+    Ui.paged := true, Ui.bw := wide / z, Ui.bh := high / z, Skin.Root(wide, high, z, T)
 
     ; the menu
-    Ui.Paint((gr) => GText(gr, T.icon, 16, 10, 44, 44, Argb(T.acc), 34, T.iconFont)), x := 66
+    Ui.Paint((gr) => GText(gr, T.icon, 16 + Ui.padX / z, 10, 44, 44, Argb(T.acc), 34, T.iconFont)), x := 66 + Ui.padX / z
     for b in [["home", 0xE80F, "Home", 78], ["style", 0xE945, "Play style", 101], ["gameplay", 0xE713, "Gameplay", 107], ["theme", 0xE790, "Theme", 86], ["profile", 0xE77B, "Profile", 84], ["games", 0xE768, "Games", 85], ["openings", 0xE82D, "Openings", 105], ["awards", 0xE734, "Achievements", 133], ["other", 0xE712, "Other", 80]] {
         Ui.SetFont("s10 Bold c" T.dim, "Segoe UI")
         c := UiBtn(Ui, x, 12, b[4], 40, b[3], NavGo.Bind(b[1]), T.card, T.btnH), Ui.nav[b[1]] := c, k := Skin.kind[c.Hwnd], k.nav := true, k.on := false, k.icon := Chr(b[2]), k.name := b[3], x += b[4] + 2
@@ -3216,14 +3239,19 @@ UiInit() {
     UiStatus(Brd.w ? "Ready. Press " T.go " when a bot game is open." : "Hi! Mark the board first: press MARK BOARD, then " T.go ".")
     OnMessage(0x201, UiDrag), OnMessage(0x200, UiHover), OnMessage(0x204, DrawStart), OnMessage(0x201, DrawClear), OnMessage(0x3, PanelMoved)
 
-    Ui.Show(Format("Hide w{} h{}", Round(940 * z), Round(784 * z))), WinGetPos(, , &ww, &wh, Ui.Hwnd)
+    Ui.Show(Format("Hide w{} h{}", was*)), WinGetPos(, , &ww, &wh, Ui.Hwnd)
     px := IniRead(Ini, "Panel", "BigX", ""), py := IniRead(Ini, "Panel", "BigY", "")
     if !(IsInteger(px) && IsInteger(py) && OnScreen(px, py, ww)) {
         MonitorGetWorkArea(MonitorGetPrimary(), &l, &t_, &r, &b_), px := l + (r - l - ww) // 2, py := t_ + Max(0, (b_ - t_ - wh) // 2)
         if Covers(px, py, ww, wh) && IsObject(at := SpotFor(ww, wh))
             px := at[1], py := at[2]
     }
-    DarkBar(Ui), Ui.Show(Format("x{} y{}{}", px, py, IniRead(Ini, "Resume", "At", "") != "" ? " NoActivate" : "")), Ui.shown := true
+    DarkBar(Ui), quiet := IniRead(Ini, "Resume", "At", "") != ""
+    if UiFull
+        WinMove(px, py, , , Ui.Hwnd), DllCall("ShowWindow", "ptr", Ui.Hwnd, "int", 3), quiet ? 0 : WinActivate(Ui.Hwnd)
+    else
+        Ui.Show(Format("x{} y{}{}", px, py, quiet ? " NoActivate" : ""))
+    Ui.shown := true
     if Ui.HasProp("home")
         PanelSeen(), SetTimer(PanelSeen, 500)
 }
@@ -3241,7 +3269,7 @@ UiLit(c, on) {
 ; ---------------------------------------------------------------- pages
 PageStart(name, w, h, top := 0) {
     h += top, z := Ui.z * Min(880 / w, 720 / h, 1.4)
-    g := ZGui("-Caption -DPIScale +Parent" Ui.Hwnd, "Chess Player - " name, z), g.BackColor := Ui.T.bg, g.name := name, g.bw := w, g.bh := h, g.paged := true, g.dy := top, g.ox := Round((940 * Ui.z - Round(w * z)) / 2), g.oy := Round(64 * Ui.z + (720 * Ui.z - Round(h * z)) / 2)
+    g := ZGui("-Caption -DPIScale +Parent" Ui.Hwnd, "Chess Player - " name, z), g.BackColor := Ui.T.bg, g.name := name, g.bw := w, g.bh := h, g.paged := true, g.dy := top, g.ox := Round(Ui.padX + (940 * Ui.z - Round(w * z)) / 2), g.oy := Round(Ui.padY + 64 * Ui.z + (720 * Ui.z - Round(h * z)) / 2)
     return g
 }
 PageShow(W) {
@@ -3529,7 +3557,7 @@ UiSmall(on, auto := false) {
     if !Ui.shown
         return
     if !on {
-        M.Hide(), Ui.Show("NoActivate"), WinActivate("ahk_id " Ui.Hwnd), PanelSeen()
+        M.Hide(), UiBack(), WinActivate("ahk_id " Ui.Hwnd), PanelSeen()
         return
     }
     px := IniRead(Ini, "Panel", "SmallX", ""), py := IniRead(Ini, "Panel", "SmallY", "")
@@ -3584,7 +3612,7 @@ UiClear() {
     WinGetPos(&x, &y, &w, &h, Ui.Hwnd)
     if !Covers(x, y, w, h)
         return
-    if IsObject(at := SpotFor(w, h))
+    if (!UiFull && IsObject(at := SpotFor(w, h)))
         Ui.Move(at[1], at[2]), Note("Window moved off the board")
     else
         UiSmall(true, true), Note("Window made small: it was on the board")
@@ -3667,13 +3695,16 @@ UiToggle() {
     if (Ui.shown && !Ui.small && WinGetMinMax("ahk_id " Ui.Hwnd) = -1)
         return Ui.Restore()
     if Ui.shown := !Ui.shown
-        g.Show("NoActivate"), WinMoveTop("ahk_id " g.Hwnd)
+        (Ui.small ? g.Show("NoActivate") : UiBack()), WinMoveTop("ahk_id " g.Hwnd)
     else
         g.Hide()
 }
 
 UiPlaceSave() {
-    if (WinGetMinMax("ahk_id " Ui.Hwnd) != -1)
+    how := WinGetMinMax("ahk_id " Ui.Hwnd)
+    if (how = 1)                                                ; where it goes when it isn't full anymore
+        p := Buffer(44, 0), NumPut("uint", 44, p), DllCall("GetWindowPlacement", "ptr", Ui.Hwnd, "ptr", p), IniWrite(NumGet(p, 28, "int"), Ini, "Panel", "BigX"), IniWrite(NumGet(p, 32, "int"), Ini, "Panel", "BigY")
+    else if !how
         WinGetPos(&x, &y, , , Ui.Hwnd), IniWrite(x, Ini, "Panel", "BigX"), IniWrite(y, Ini, "Panel", "BigY")
     if Ui.small
         WinGetPos(&x, &y, , , Ui.mini.Hwnd), IniWrite(x, Ini, "Panel", "SmallX"), IniWrite(y, Ini, "Panel", "SmallY")
@@ -6667,7 +6698,8 @@ CardSave() {
 
 ; ---------------------------------------------------------------- updates
 ; Looks at the start and every minute and a half for "version.txt" at UpdateFrom: the newest version, the SHA-256 of its
-; script, and what's new, each on a line. A small popup asks, and Yes swaps to it even in the middle of a game: the game
+; script, and what's new, each on a line. After those comes a line "version|what was new" for every version, the newest
+; first, so someone who skipped a few sees all of what they missed. A small popup asks, and Yes swaps to it even in the middle of a game: the game
 ; is written down, the new version starts and carries on from there. It only takes a script that arrived whole and that
 ; AutoHotkey can read. Settings, wins and Stockfish stay. The old script is kept as "Chess Player (last version).ahk".
 UpdateCheck() {
@@ -6726,29 +6758,67 @@ UpdateHeard(req) {
         return
     if (VerCompare(Trim(l[1]), ChessVer) <= 0 || Trim(l[1]) = Upd.no)
         return
-    UpdateAsk({v: Trim(l[1]), sum: Trim(l[2]), what: l.Length > 2 ? SubStr(Trim(l[3]), 1, 140) : ""})
+    new := {v: Trim(l[1]), sum: Trim(l[2]), what: l.Length > 2 ? SubStr(Trim(l[3]), 1, 140) : "", all: []}
+    for s in l
+        if (A_Index > 3 && new.all.Length < 40 && RegExMatch(s, "^\s*(\d+(?:\.\d+){1,3})\s*\|\s*(\S.*?)\s*$", &m) && VerCompare(m[1], ChessVer) > 0 && VerCompare(m[1], new.v) <= 0)
+            new.all.Push([m[1], SubStr(m[2], 1, 220)])
+    UpdateAsk(new)
 }
 
-; The popup. It never takes the keyboard and it stays off the board.
+; The popup. It never takes the keyboard and it stays off the board. With more than one version to tell about, each gets
+; its number and its own words. If they don't all fit on the screen or next to the board, the oldest are only counted.
 UpdateAsk(new) {
-    T := Ui.T, W := 340, H := new.what = "" ? 128 : 170
-    g := Upd.win := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Update", Min(1.25, Ui.z))
+    T := Ui.T, W := 340, z := Min(1.25, Ui.z), all := new.HasProp("all") ? new.all : [], tall := [], show := all.Length
+    if (show = 1)
+        new.what := all[1][2]
+    if (show > 1) {
+        ruler := ZGui("-DPIScale", "", z), ruler.SetFont("s9 Norm", "Segoe UI")
+        for a in all
+            ruler.AddText(Format("x0 y0 w{}", W - 36), a[2]).GetPos(, , , &h), tall.Push(Ceil(h / z) + 2)
+        ruler.Destroy()
+        Loop {
+            H := 46 + 88 + (show < all.Length ? 24 : 0)
+            Loop show
+                H += tall[A_Index] + 26
+            at := UpdateSpot(Round(W * z), Round(H * z))
+            if (show = 1 || UpdateFits(at[1], at[2], Round(W * z), Round(H * z)))
+                break
+            show -= 1
+        }
+    } else
+        H := new.what = "" ? 128 : 170, at := UpdateSpot(Round(W * z), Round(H * z))
+    g := Upd.win := ZGui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 -DPIScale", "Chess Player - Update", z)
     g.BackColor := T.card
     g.Paint(DecoPop.Bind(W, H, 0x265B, T.acc))
     g.SetFont("s12 Bold c" T.txt, "Segoe UI"), g.AddText(Format("x18 y16 w{} h24", W - 36), "New update " new.v " has released")
-    if (new.what != "")
+    if (all.Length > 1) {
+        y := 48
+        Loop show {
+            g.SetFont("s10 Bold c" T.acc), g.AddText(Format("x18 y{} w{} h18", y, W - 36), all[A_Index][1])
+            g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y{} w{} h{}", y + 18, W - 36, tall[A_Index]), all[A_Index][2]), y += tall[A_Index] + 26
+        }
+        if (show < all.Length)
+            g.SetFont("s9 Bold c" T.dim), g.AddText(Format("x18 y{} w{} h18", y, W - 36), "And " all.Length - show " older update" (all.Length - show = 1 ? "" : "s") ".")
+    } else if (new.what != "")
         g.SetFont("s9 Norm c" T.dim), g.AddText(Format("x18 y42 w{} h46", W - 36), new.what)
     g.SetFont("s10 Norm c" T.txt), g.AddText(Format("x18 y{} w{} h20", H - 80, W - 36), "Swap to that?")
     g.SetFont("s10 Bold cFFFFFF")
     yes := g.AddText(Format("x18 y{} w148 h34 Center +0x200 Background1E7A52", H - 50), "Yes")
     g.SetFont("c" T.txt), no := g.AddText(Format("x174 y{} w148 h34 Center +0x200 Background{}", H - 50, T.btn), "No")
     yes.OnEvent("Click", (*) => UpdateAnswer(new, true)), no.OnEvent("Click", (*) => UpdateAnswer(new, false))
-    W := Round(W * g.z), H := Round(H * g.z), at := UpdateSpot(W, H)
     DllCall("SetWindowDisplayAffinity", "ptr", g.Hwnd, "uint", 0x11)
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", g.Hwnd, "uint", 33, "int*", 2, "uint", 4)
-    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], W, H)), PopupSeen(g)
+    g.Show(Format("x{} y{} w{} h{} NoActivate", at[1], at[2], Round(W * z), Round(H * z))), PopupSeen(g)
 }
-
+; All of it on one screen, and not on the board or a queue button?
+UpdateFits(x, y, w, h) {
+    if Covers(x, y, w, h)
+        return false
+    Loop MonitorGetCount()
+        if (MonitorGetWorkArea(A_Index, &l, &t, &r, &b), x >= l && x + w <= r && y >= t && y + h <= b)
+            return true
+    return false
+}
 ; On top of the panel, or in a corner if the panel is hidden or on the board. Never where a click of mine could hit it.
 UpdateSpot(W, H, low := false) {
     Free(x, y) => !Brd.w || x >= Brd.x + Brd.w + 8 || x + W <= Brd.x - 8 || y >= Brd.y + Brd.h + 8 || y + H <= Brd.y - 8
@@ -6895,7 +6965,7 @@ Sha256(file) {
 ; ---------------------------------------------------------------- settings window
 
 UiSet(key, val) {
-    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize, StuckMins, ClockMins, PreOn
+    global PlayStyle, ThinkTime, ThinkMin, ThinkMax, SkillLevel, DragMoves, UiTheme, MouseSpeed, LearnOn, HintMode, Extras, StreamOn, Fun, BigWin, BoardLook, PieceLook, UiSize, UiFull, StuckMins, ClockMins, PreOn
     switch key {
         case "BoardLook", "PieceLook":
             key = "BoardLook" ? (BoardLook := val) : (PieceLook := val), UiBoard()
@@ -6907,7 +6977,7 @@ UiSet(key, val) {
         case "Skill": SkillLevel := val
         case "Drag": DragMoves := val
         case "Theme": UiTheme := val, IniWrite(1, Ini, "Settings", "Look56")
-        case "Size": UiSize := val
+        case "Size": UiSize := val, UiFull := 0, IniWrite(0, Ini, "Settings", "Full")
         case "MouseSpeed": MouseSpeed := val
         case "Learn": LearnOn := val
         case "Hints": HintMode := val
