@@ -5,8 +5,8 @@
                      "sum":  "5630b7a9ef718008e18d35aa99001d65abbae7f853f106df908c18ebaa139d6c"
                  },
     "TubeGlow":  {
-                     "version":  "1.4",
-                     "new":  "TubeGlow now updates itself: press Update and it does the rest.",
-                     "sum":  "97f349af7d64a1746d151e73c2d24b9fa609aaef28fae87e28bdb87f3e945275"
+                     "version":  "1.4.1",
+                     "new":  "Fixes YouTube saying you use an ad blocker: hiding ads is now off unless you turn it on.",
+                     "sum":  "41c7b9cce81f5d65b15fde8e96d3762972a41ae3798987b2957b203af562ec01"
                  }
 }
